@@ -1,0 +1,5 @@
+<!doctype html><html lang=id><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Sora Rush • Grand Prix</title>
+<style>*{touch-action:none;user-select:none}body{margin:0;background:#14182b;overflow:hidden}canvas{width:100vw;height:100dvh;display:block}button{position:fixed;border:2px solid #fff1d2;background:#191933dc;color:#fff1d2;border-radius:14px;font:bold clamp(12px,2vw,20px) Arial;padding:13px;bottom:4%;min-width:12vw;box-shadow:0 3px #171731}button:active,#go{background:#c63327}#go{left:50%;transform:translateX(-50%);white-space:nowrap;padding:14px 32px;bottom:16%}#pause,#sound{top:2%;bottom:auto;min-width:40px;padding:9px}#pause{right:2%}#sound{right:calc(2% + 51px)}@media(pointer:fine){.touch{display:none}}</style>
+<canvas></canvas><button id=go>MULAI BALAP</button><button id=pause>Ⅱ</button><button id=sound>♫</button>
+<button class=touch style="left:3%" data-key=ArrowLeft>◀</button><button class=touch style="left:17%" data-key=ArrowRight>▶</button><button class=touch style="right:21%" data-key=Space>DRIFT</button><button class=touch style="right:3%" data-key=KeyF>ITEM</button>
+<script>

@@ -1,0 +1,2 @@
+cat head art.js race.js > Sora-Rush.html
+echo '</script></html>' >> Sora-Rush.html
