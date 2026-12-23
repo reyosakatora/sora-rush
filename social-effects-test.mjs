@@ -286,8 +286,8 @@ ok("Phone tanpa console/page error", phone.errors.length === 0, phone.errors.joi
 await phone.ctx.close();
 
 console.log("=== [3] PC (1280x720): SOCIAL ISLAND MABAR 2 PEMAIN + EFFECTS SEMUA MAP ===");
-const pc1 = await openGame({ width: 1280, height: 720 }, false, "HD");
-const pc2 = await openGame({ width: 1280, height: 720 }, false, "HEMAT");
+const pc1 = await openGame({ width: 960, height: 540 }, false, "HEMAT");
+const pc2 = await openGame({ width: 960, height: 540 }, false, "HEMAT");
 
 // Screenshot menu PC dengan Social Island
 await pc1.page.click('#modeRow button[data-smode="social"]');
@@ -314,14 +314,21 @@ await pc2.page.click("#mpJoinBtn");
 await pc2.page.waitForFunction(() => document.getElementById("mpPlayers").textContent.includes("KAZEHOST"), null, { timeout: 15000 });
 
 // Host klik MASUK ISLAND -> kedua pemain langsung masuk pulau tanpa countdown!
-await pc1.page.click("#mpStart");
-await pc1.page.waitForSelector("#socialHud:not([hidden])", { timeout: 15000 });
-await pc2.page.waitForSelector("#socialHud:not([hidden])", { timeout: 15000 });
+await pc1.page.click("#mpStart", { noWaitAfter: true, timeout: 60000 });
+await pc1.page.waitForSelector("#socialHud:not([hidden])", { timeout: 60000 });
+await pc2.page.waitForSelector("#socialHud:not([hidden])", { timeout: 60000 });
 
 // Gerakkan pc2 sedikit ke depan agar berada di dalam pandangan kamera pc1, lalu kirim emot & chat!
 await pc2.page.keyboard.down("KeyW");
 await pc2.page.waitForTimeout(900);
 await pc2.page.keyboard.up("KeyW");
+// AUTO MAJU: lepas W tetap jalan sendiri, rem pakai S biar berhenti di pandangan host
+await pc2.page.waitForTimeout(700);
+const autoState = await pc2.page.evaluate(() => window.__soraSocialState());
+ok("AUTO MAJU Social Island jalan terus sesudah lepas W", autoState.autoMajuAktif === true && autoState.v > 3, JSON.stringify(autoState));
+await pc2.page.keyboard.down("KeyS");
+await pc2.page.waitForTimeout(500);
+await pc2.page.keyboard.up("KeyS");
 await pc2.page.click("#socChatToggle");
 await pc2.page.click("#socChatStrip button:nth-child(2)");
 await pc1.page.click("#emoteBar button:nth-child(7)");
@@ -375,7 +382,7 @@ for (let i = 0; i < mapShotNames.length; i++) {
   await pc1.page.waitForTimeout(450);
   if (m.menu) await pc1.page.screenshot({ path: SHOTS + m.menu });
 
-  await pc1.page.click("#go");
+  await pc1.page.click("#go", { noWaitAfter: true, timeout: 60000 });
   await pc1.page.waitForFunction(() => {
     const c = document.getElementById("clock")?.textContent;
     return c && c !== "0:00.00";

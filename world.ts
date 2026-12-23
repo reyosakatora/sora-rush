@@ -13,6 +13,7 @@ import { panorama, road, tunnelSkin, banner, koi } from "./trackArt";
 import { effects } from "./effects";
 import { createSocialWorld } from "./social";
 import type { LeaderboardEntry } from "./leaderboard";
+import type { GuildInfo } from "./guild";
 import * as T from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { track as data, course } from "./courses";
@@ -303,6 +304,7 @@ let sharedCraneShade: T.CanvasTexture | null = null;
 let sharedRoundShade: T.CanvasTexture | null = null;
 let socialWorld: ReturnType<typeof createSocialWorld> | null = null;
 let pendingRankEntries: LeaderboardEntry[] | null = null;
+let pendingGuildInfo: GuildInfo | null | undefined = undefined;
 
 function ensureSocialWorld() {
   if (!socialWorld && sharedBird && sharedGate && sharedTree) {
@@ -319,6 +321,10 @@ function ensureSocialWorld() {
       socialWorld.paintRankBoard(pendingRankEntries);
       pendingRankEntries = null;
     }
+    if (pendingGuildInfo !== undefined) {
+      socialWorld.paintGuildBoard(pendingGuildInfo);
+      pendingGuildInfo = undefined;
+    }
   }
   return socialWorld;
 }
@@ -330,6 +336,11 @@ export function resetSocialCamera() {
 export function updateSocialRankBoard(entries: LeaderboardEntry[]) {
   if (socialWorld) socialWorld.paintRankBoard(entries);
   else pendingRankEntries = entries;
+}
+
+export function updateSocialGuildBoard(guild: GuildInfo | null) {
+  if (socialWorld) socialWorld.paintGuildBoard(guild);
+  else pendingGuildInfo = guild;
 }
 
 export function socialScreenPos(x: number, y: number, z: number) {
@@ -539,7 +550,14 @@ function stage() {
   const riders: T.Group[] = [],
     shadows: T.Mesh[] = [],
     auras: T.Mesh[] = [],
-    fans: T.Group[] = [];
+    fans: T.Group[] = [],
+    shortcutRings: T.Mesh[] = [],
+    balloons3D: { grp: T.Group; baseY: number; phase: number }[] = [],
+    neonScanBars: { mesh: T.Mesh; baseY: number; phase: number }[] = [];
+  let mapTrain: T.Group | null = null;
+  let mapTrainSide = 14.5;
+  let auroraRibbon: T.Mesh | null = null;
+  let moonLakeMesh: T.Mesh | null = null;
   let presentRow: T.InstancedMesh;
   const giftTransform = new T.Object3D();
   const coinMesh = new T.InstancedMesh(
@@ -1265,6 +1283,204 @@ function stage() {
       fujiMount.add(baseCone, snowCap, moonHalo);
       fujiMount.position.set(18, -32, 315);
       scene.add(fujiMount);
+      // Danau Refleksi Bulan bercahaya di bawah & samping awal jalur Fuji Malam
+      const lakeMat = new T.ShaderMaterial({
+        uniforms: { uTime: { value: 0 } },
+        transparent: true,
+        vertexShader: "varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
+        fragmentShader: `uniform float uTime;varying vec2 vUv;
+          void main(){
+            vec2 p=(vUv-.5)*2.;
+            float r=length(p);
+            float refl=exp(-abs(p.x)*6.5)*smoothstep(1.,-0.4,p.y)*(.72+.28*sin(vUv.y*64.-uTime*4.2));
+            float rip=sin(vUv.x*36.+uTime*2.4)*cos(vUv.y*30.-uTime*2.0)*.5+.5;
+            vec3 water=mix(vec3(.04,.09,.25),vec3(.08,.2,.46),rip*.5);
+            vec3 moonCol=vec3(1.,.96,.8);
+            vec3 col=water+moonCol*refl*.95;
+            gl_FragColor=vec4(col,smoothstep(1.0,.68,r)*.92);
+          }`,
+      });
+      moonLakeMesh = new T.Mesh(new T.CircleGeometry(78, 36).rotateX(-Math.PI / 2), lakeMat);
+      moonLakeMesh.position.copy(point(140, -52, -9));
+      scene.add(moonLakeMesh);
+      // Gerbang Torii Lentera lebih dekat dari garis start supaya langsung terasa megah!
+      for (const gs of [72, 132]) {
+        decor.add(put(gate.clone(), gs));
+        for (const side of [-1, 1]) {
+          put(mesh(cylinder, 0xff9d36, decor, 0, 0, 0, 0.34, 0.9, 0.34), gs, side * 6.4, 3.85);
+        }
+      }
+    }
+
+    // ---------- Signature 3D Landmarks & Weather Touches untuk Map 0..3 ----------
+    if (course === 0) {
+      // SAKURA SKYWAY: Gerbang Torii Sakura berhias kelopak + Kereta Sakura Express melaju di viaduct kanan!
+      for (const ts of [88, 220, 480, 960]) {
+        decor.add(put(gate.clone(), ts));
+        for (let k = -3; k <= 3; k++) {
+          put(
+            mesh(ball, k % 2 ? 0xff7ca4 : 0xffd2de, decor, 0, 0, 0, 0.72, 0.52, 0.72),
+            ts,
+            k * 2.1,
+            6.1 + Math.abs(k) * 0.12,
+          );
+        }
+      }
+      // Viaduct rel layang paralel di kiri lintasan awal (terbuka luas menghadap langit & Fuji!)
+      for (let s = 24; s <= 430; s += 16) {
+        put(mesh(box, 0x3b4868, decor, 0, 0, 0, 3.6, 0.65, 16.5), s, -13.5, 2.5);
+        if (s % 32 === 0) {
+          put(mesh(cylinder, 0x26324d, decor, 0, 0, 0, 0.78, 16, 0.78), s, -13.5, -5.6);
+        }
+      }
+      // Kereta Sakura Express (5 gerbong merah-krem-emas melaju mulus!)
+      mapTrainSide = -13.5;
+      mapTrain = new T.Group();
+      for (let ci = 0; ci < 5; ci++) {
+        const zOff = ci * 8.2;
+        mesh(box, 0xfff3d8, mapTrain, 0, 1.35, zOff, 2.7, 2.4, 7.5);
+        mesh(box, 0xe52e23, mapTrain, 0, 0.68, zOff, 2.8, 0.85, 7.55);
+        mesh(box, 0xffcb54, mapTrain, 0, 2.52, zOff, 2.6, 0.24, 7.3);
+        for (let w = -2; w <= 2; w++) {
+          const win = new T.Mesh(box, new T.MeshBasicMaterial({ color: 0xffe896 }));
+          win.position.set(0, 1.62, zOff + w * 1.35);
+          win.scale.set(2.84, 0.68, 0.86);
+          mapTrain.add(win);
+        }
+      }
+      mesh(new T.ConeGeometry(1.4, 3.2, 8).rotateX(-Math.PI / 2), 0xe52e23, mapTrain, 0, 1.25, -5.2);
+      scene.add(mapTrain);
+    } else if (course === 1) {
+      // SENJA HEIGHTS: 6 Balon Udara raksasa + Ladang Lentera melayang di lembah senja!
+      const bSpots: [number, number, number, number][] = [
+        [95, -24, 15, 0xf6372b],
+        [185, 26, 19, 0xffcb54],
+        [340, -28, 17, 0x21e6e3],
+        [620, 28, 21, 0xff6da4],
+        [1080, -26, 18, 0xff9b27],
+        [1640, 25, 20, 0x46dc82],
+      ];
+      for (let i = 0; i < bSpots.length; i++) {
+        const [bs, bx, by, bCol] = bSpots[i];
+        const bg = new T.Group();
+        const env = new T.Mesh(
+          new T.SphereGeometry(5.5, 14, 10),
+          new T.MeshToonMaterial({ color: bCol }),
+        );
+        env.scale.set(1, 1.18, 1);
+        const band = new T.Mesh(
+          new T.TorusGeometry(5.45, 0.45, 6, 20).rotateX(Math.PI / 2),
+          new T.MeshBasicMaterial({ color: 0xfff4d8 }),
+        );
+        const basket = new T.Mesh(box, new T.MeshToonMaterial({ color: 0x6b3a22 }));
+        basket.position.y = -7.6;
+        basket.scale.set(2.2, 1.8, 2.2);
+        const flame = new T.Mesh(ball, new T.MeshBasicMaterial({ color: 0xffd254 }));
+        flame.position.y = -6.0;
+        flame.scale.set(0.8, 1.1, 0.8);
+        bg.add(env, band, basket, flame);
+        put(bg, bs, bx, by);
+        scene.add(bg);
+        balloons3D.push({ grp: bg, baseY: bg.position.y, phase: i * 1.4 });
+      }
+      // Ladang lentera senja melayang sepanjang tebing awal
+      for (let s = 55; s < 420; s += 28) {
+        const side = s % 56 === 0 ? -1 : 1;
+        for (let k = 0; k < 3; k++) {
+          const lan = new T.Mesh(
+            new T.CylinderGeometry(0.45, 0.38, 1.15, 8),
+            new T.MeshBasicMaterial({ color: k % 2 ? 0xffcb54 : 0xff7b36 }),
+          );
+          put(lan, s + k * 7, side * (12 + k * 4.5), 3.5 + k * 2.8);
+          scene.add(lan);
+        }
+      }
+    } else if (course === 2) {
+      // NEON NIGHT: Kereta Neon Maglev melintas cepat + Papan Reklame Animasi menyala di awal jalur!
+      mapTrainSide = -14.5;
+      mapTrain = new T.Group();
+      for (let ci = 0; ci < 4; ci++) {
+        const zOff = ci * 8.0;
+        mesh(box, 0x0b0f2b, mapTrain, 0, 1.1, zOff, 2.4, 2.0, 7.2);
+        const strip = new T.Mesh(box, new T.MeshBasicMaterial({ color: ci % 2 ? 0xff2fd6 : 0x00e5ff }));
+        strip.position.set(0, 1.35, zOff);
+        strip.scale.set(2.55, 0.42, 7.3);
+        mapTrain.add(strip);
+      }
+      const head = new T.Mesh(ball, new T.MeshBasicMaterial({ color: 0x00e5ff }));
+      head.position.set(0, 1.1, -4.2);
+      head.scale.set(1.2, 0.9, 1.6);
+      mapTrain.add(head);
+      scene.add(mapTrain);
+
+      // Papan reklame neon dengan bilah pemindai animasi di s = 68, 148, 232
+      for (const [bi, bs] of [68, 148, 232].entries()) {
+        const side = bi % 2 === 0 ? 1 : -1;
+        const bar = new T.Mesh(
+          box,
+          new T.MeshBasicMaterial({ color: bi % 2 === 0 ? 0x00e5ff : 0xff2fd6 }),
+        );
+        put(bar, bs, side * 14.2, 6.2);
+        bar.scale.set(3.2, 0.45, 0.55);
+        scene.add(bar);
+        neonScanBars.push({ mesh: bar, baseY: bar.position.y, phase: bi * 1.9 });
+      }
+    } else if (course === 3) {
+      // SNOW PEAK: Igloo salju hangat + Danau Es berkilau + Pita Aurora tipis!
+      for (const [is, ix] of [
+        [78, -14.5],
+        [156, 15.2],
+        [310, -15.0],
+        [620, 14.8],
+      ]) {
+        const ig = new T.Group();
+        const dome = new T.Mesh(
+          new T.SphereGeometry(4.2, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
+          new T.MeshToonMaterial({ color: 0xf0f8ff }),
+        );
+        const tunnel = new T.Mesh(
+          new T.CylinderGeometry(1.4, 1.5, 2.8, 8).rotateX(Math.PI * 0.5),
+          new T.MeshToonMaterial({ color: 0xd9eefc }),
+        );
+        tunnel.position.set(0, 1.1, 3.6);
+        const warmDoor = new T.Mesh(
+          new T.CircleGeometry(1.15, 12),
+          new T.MeshBasicMaterial({ color: 0xffcb54 }),
+        );
+        warmDoor.position.set(0, 1.1, 5.02);
+        ig.add(dome, tunnel, warmDoor);
+        put(ig, is, ix, -0.3);
+        ig.rotateY(ix < 0 ? Math.PI * 0.45 : -Math.PI * 0.45);
+        scene.add(ig);
+      }
+      // Danau Es beku berkilau di sisi jalur awal
+      const iceLake = new T.Mesh(
+        new T.CircleGeometry(42, 28).rotateX(-Math.PI / 2),
+        new T.MeshBasicMaterial({ color: 0xbef0ff, transparent: true, opacity: 0.78 }),
+      );
+      iceLake.position.copy(point(180, -34, -4.5));
+      scene.add(iceLake);
+      // Pita Aurora kutub tipis di atas langit Snow Peak
+      auroraRibbon = new T.Mesh(
+        new T.TorusGeometry(95, 4.5, 6, 48, Math.PI * 0.75),
+        new T.MeshBasicMaterial({ color: 0x56f5cc, transparent: true, opacity: 0.24, side: T.DoubleSide }),
+      );
+      auroraRibbon.position.copy(point(240, 0, 38));
+      scene.add(auroraRibbon);
+    }
+
+    // ---------- Shortcut Boost Pads + Glowing Turbo Rings di SEMUA 5 Map ----------
+    for (const sc of data.shortcuts || []) {
+      const scPad = pad.clone();
+      scPad.scale.set(0.95, 1.1, 1.25);
+      decor.add(put(scPad, sc.s, sc.x, 0.1));
+      const tRing = new T.Mesh(
+        new T.TorusGeometry(2.5, 0.22, 8, 24),
+        new T.MeshBasicMaterial({ color: isNeon ? 0x00e5ff : 0xffcb54 }),
+      );
+      put(tRing, sc.s, sc.x, 2.4);
+      scene.add(tRing);
+      shortcutRings.push(tRing);
     }
     await document.fonts.load('142px "Racing Sans One"');
     scene.add(put(banner(), 11.4, 0, 5.53));
@@ -1651,6 +1867,28 @@ function stage() {
     });
     drawHazards(a.d, R.timer);
     drawBoss(t, a.d);
+    // Animasi landmark khas tiap map + shortcut turbo rings!
+    for (let i = 0; i < shortcutRings.length; i++) {
+      shortcutRings[i].rotation.z = t * 2.8 + i;
+      shortcutRings[i].scale.setScalar(0.96 + 0.08 * Math.sin(t * 7 + i));
+    }
+    if (mapTrain) {
+      const trainS = 54 + ((t * 22) % 240);
+      put(mapTrain, trainS, mapTrainSide, course === 0 ? 3.1 : 2.4);
+    }
+    for (const bl of balloons3D) {
+      bl.grp.position.y = bl.baseY + Math.sin(t * 1.15 + bl.phase) * 2.4;
+      bl.grp.rotation.y = t * 0.2 + bl.phase;
+    }
+    for (const sb of neonScanBars) {
+      sb.mesh.position.y = sb.baseY + Math.sin(t * 3.8 + sb.phase) * 2.2;
+    }
+    if (auroraRibbon) {
+      auroraRibbon.rotation.z = Math.sin(t * 0.4) * 0.08;
+    }
+    if (moonLakeMesh) {
+      (moonLakeMesh.material as T.ShaderMaterial).uniforms.uTime.value = t;
+    }
     paintWater(t);
     fish(t, p);
     cam.clearViewOffset();

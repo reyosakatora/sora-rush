@@ -258,14 +258,57 @@ export function sky(canvas: HTMLCanvasElement) {
       }
       c.restore();
     } else if (course === 3) {
-      // Kilau kristal salju di langit menu Snow Peak
+      // Aurora kutub tipis & kilau kristal salju di langit Snow Peak
+      for (let band = 0; band < 2; band++) {
+        c.beginPath();
+        const by = 115 + band * 38;
+        c.moveTo(0, by);
+        for (let x = 0; x <= w; x += 64) {
+          c.lineTo(x, by + Math.sin((x / w) * Math.PI * 3.5 + band * 1.4) * 28);
+        }
+        for (let x = w; x >= 0; x -= 64) {
+          c.lineTo(x, by + 34 + Math.sin((x / w) * Math.PI * 3.5 + band * 1.4 + 0.3) * 22);
+        }
+        c.closePath();
+        c.fillStyle = band === 0 ? "#4ce8c830" : "#88f2ff24";
+        c.fill();
+      }
       for (let j = 0; j < 190; j++) {
         const sx = r() * w, sy = r() * 680, sz = 1.2 + r() * 3.1;
         circ(j % 3 ? "#ffffffcc" : "#bfe6ffcc", sx, sy, sz);
       }
+    } else if (course === 1) {
+      // Balon udara warna-warni di langit Senja Heights menu
+      const balloons: [number, number, number, string][] = [
+        [360, 290, 44, "#f6372b"],
+        [890, 240, 32, "#ffcb54"],
+        [1640, 310, 38, "#21e6e3"],
+      ];
+      for (const [bx, by, br, col] of balloons) {
+        circ("#11213e", bx, by, br + 3, br * 1.15 + 3);
+        circ(col, bx, by, br, br * 1.15);
+        circ("#fff6da", bx, by, br * 0.42, br * 1.12);
+        c.fillStyle = "#5c3424";
+        c.fillRect(bx - br * 0.25, by + br * 1.28, br * 0.5, br * 0.34);
+      }
     }
   } else if (course === 3) {
     sun(2450, 323, 110);
+    // Aurora tipis di panorama balapan Snow Peak
+    for (let band = 0; band < 2; band++) {
+      c.beginPath();
+      const by = 92 + band * 40;
+      c.moveTo(0, by);
+      for (let x = 0; x <= w; x += 80) {
+        c.lineTo(x, by + Math.sin((x / w) * Math.PI * 6 + band * 1.5) * 26);
+      }
+      for (let x = w; x >= 0; x -= 80) {
+        c.lineTo(x, by + 32 + Math.sin((x / w) * Math.PI * 6 + band * 1.5 + 0.3) * 20);
+      }
+      c.closePath();
+      c.fillStyle = band === 0 ? "#4ce8c834" : "#9af4ff24";
+      c.fill();
+    }
     for (let j = 0; j < 520; j++)
       circ("#ffffff", r() * w, r() * h, 1.4 + r() * 3.4);
   } else {

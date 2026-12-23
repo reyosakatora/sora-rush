@@ -1158,13 +1158,35 @@ body[data-pad="large"]{--pad-scale:1.18}
 }
 @media (pointer:coarse),(max-width:950px){
   body{--top-btn:clamp(52px,11dvh,62px)}
-  #socialTopBtns button{min-height:56px}
+  #socialTopBtns button{min-height:56px;min-width:60px}
+  #socZoneAction{min-height:56px;top:calc(var(--safe-t,8px) + var(--top-btn,52px) + 68px)}
+  #socTouch #socMicBtn{width:68px;height:68px;border-radius:50%;font-size:10px;padding:4px}
   #socTouch #socHopBtn{flex-direction:column;gap:0;padding:6px 2px;overflow:hidden}
   #socTouch #socHopBtn svg{width:26px;height:26px}
   #socTouch #socHopBtn span{font-size:11px;letter-spacing:.02em}
+  #emoteBar{max-width:min(38vw,270px)}
   #emoteBar button{flex-basis:56px;width:56px;height:54px}
+}
+/* Social Info bar & PC Mic button */
+#socialInfo{
+  background:rgba(17,33,62,0.94);color:#fff6da;
+  border:2.5px solid #ffcb54;border-radius:10px;
+  padding:5px 11px;box-shadow:0 4px 0 #080f22;
+  font:700 13px/1.1 "Barlow Condensed",sans-serif;letter-spacing:.07em;
+}
+#socialInfo .soc-seg{display:inline-flex;align-items:center;gap:4px}
+#socialInfo .soc-seg.brand{color:#ffcb54}
+#socialInfo .soc-seg.zone{color:#54f2ff}
+#socialInfo .soc-seg.room{color:#ffcb54}
+#socialInfo .soc-dot{opacity:.55;margin:0 2px}
+@media (pointer:fine) and (min-width:951px){
+  #socTouch{display:block;pointer-events:none}
+  #socPadLeft,#socHopBtn{display:none!important}
+  #socPadRight{right:3%;bottom:14px}
 }
 @media (pointer:coarse),(max-width:950px){
   #pilot{gap:8px}
   #menuTools button{min-height:48px}
+  #socialInfo{padding:4px 8px;font-size:11px;border-width:2px}
+  #socialInfo .soc-brand-txt{display:none}
 }
