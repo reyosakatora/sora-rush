@@ -242,6 +242,163 @@ rooms.onMessage(sGuest1Re, { t: "join", code: sw.code, name: "ISLAND2", resumeId
 if (!sGuest1Re.inbox.find((m) => m.t === "start" && m.mode === "social"))
   throw new Error("resume ke Social Island yang sedang jalan tidak langsung masuk island");
 
+// 8. Tes Koordinat Distrik Jauh Social Island (perluasan radius ~62 + Rumah Pohon bertingkat y=7.4)
+rooms.onMessage(sHost, {
+  t: "state",
+  social: 1,
+  sx: 58.5,
+  sz: -54.2,
+  sy: 7.45,
+  yaw: 2.1,
+  v: 14.2,
+  steer: -0.2,
+  act: 3,
+});
+// Tunggu >45ms atau bypass throttle dengan klien berbeda (sLate)
+rooms.onMessage(sLate, {
+  t: "state",
+  social: 1,
+  sx: -56.4,
+  sz: 48.8,
+  sy: 12.6,
+  yaw: -1.2,
+  v: 18,
+  steer: 0.5,
+  act: 2,
+});
+const farState = sHost.inbox.find(
+  (m) => m.t === "state" && m.social === 1 && Math.abs(m.sx + 56.4) < 0.01 && Math.abs(m.sz - 48.8) < 0.01 && Math.abs(m.sy - 12.6) < 0.01,
+);
+if (!farState)
+  throw new Error("koordinat distrik jauh Social Island ter-clamp/gagal: " + JSON.stringify(sHost.inbox.filter((m) => m.t === "state")));
+
+// 9. Tes Voice WebRTC Signaling Relay (HANYA ke peer tujuan, BUKAN broadcast!) + indikator bicara
+const vHost = mk(), vPeerA = mk(), vPeerB = mk();
+rooms.onMessage(vHost, { t: "create", name: "VHOST", pilot: 0, mode: "social" });
+const vw = vHost.inbox.find((m) => m.t === "welcome");
+rooms.onMessage(vPeerA, { t: "join", code: vw.code, name: "VPEERA", pilot: 1 });
+rooms.onMessage(vPeerB, { t: "join", code: vw.code, name: "VPEERB", pilot: 2 });
+rooms.onMessage(vHost, { t: "rtc", to: vPeerA.id, kind: "offer", data: { sdp: "v=0-offer-secret" } });
+const gotOfferA = vPeerA.inbox.find((m) => m.t === "rtc" && m.kind === "offer" && m.from === vHost.id);
+const leakedOfferB = vPeerB.inbox.find((m) => m.t === "rtc");
+if (!gotOfferA || gotOfferA.data?.sdp !== "v=0-offer-secret")
+  throw new Error("rtc offer tidak sampai ke peer tujuan");
+if (leakedOfferB)
+  throw new Error("rtc signaling BOCOR broadcast ke peer lain!");
+rooms.onMessage(vPeerA, { t: "rtc", to: vHost.id, kind: "answer", data: { sdp: "v=0-answer" } });
+if (!vHost.inbox.find((m) => m.t === "rtc" && m.kind === "answer" && m.from === vPeerA.id))
+  throw new Error("rtc answer tidak sampai ke host");
+rooms.onMessage(vHost, { t: "voice", speaking: true });
+if (!vPeerA.inbox.find((m) => m.t === "voice" && m.id === vHost.id && m.speaking === true))
+  throw new Error("indikator voice speaking tidak tersebar ke room");
+
+// 10. Tes Guild (buat -> kode keluar -> gabung kode salah ditolak -> gabung kode benar -> badge di room)
+const gCreateRes = await rooms.fetch(
+  new Request("https://osakatora.cv/sora-rush/api/guild", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "create",
+      playerId: "gp1",
+      playerName: "REY",
+      name: "SAKURA KNIGHT",
+      color: "#ffcb54",
+    }),
+  }),
+);
+const gCreated = await gCreateRes.json();
+if (!gCreated.ok || !gCreated.guild?.code || gCreated.guild.name !== "SAKURA KNIGHT")
+  throw new Error("guild create gagal: " + JSON.stringify(gCreated));
+const gCode = gCreated.guild.code;
+const gWrongRes = await rooms.fetch(
+  new Request("https://osakatora.cv/sora-rush/api/guild", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "join", playerId: "gp2", playerName: "AOI", code: "ZZZZZ" }),
+  }),
+);
+if (gWrongRes.status !== 404 || (await gWrongRes.json()).ok)
+  throw new Error("gabung guild kode salah harus ditolak");
+const gJoinRes = await rooms.fetch(
+  new Request("https://osakatora.cv/sora-rush/api/guild", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "join", playerId: "gp2", playerName: "AOI", code: gCode }),
+  }),
+);
+const gJoined = await gJoinRes.json();
+if (!gJoined.ok || gJoined.guild.members.length !== 2)
+  throw new Error("gabung guild kode benar gagal: " + JSON.stringify(gJoined));
+// Sync badge guild di room WS
+rooms.onMessage(vHost, { t: "guild", guild: { code: gCode, name: gCreated.guild.name, color: gCreated.guild.color } });
+const lobWithGuild = vPeerA.inbox.filter((m) => m.t === "lobby").at(-1);
+if (lobWithGuild?.players.find((p) => p.id === vHost.id)?.guild?.name !== "SAKURA KNIGHT")
+  throw new Error("badge guild tidak tampil di lobby room");
+
+// 11. Tes Trade Antar Pemain (accept -> saldo & skin berpindah + anti-dobel; reject -> tetap; koin lebih -> ditolak; leave -> batal)
+const trA = mk(), trB = mk();
+rooms.onMessage(trA, {
+  t: "create",
+  name: "TRADER_A",
+  pilot: 0,
+  mode: "social",
+  coins: 200,
+  unlockedChars: [0, 1, 2, 3, 4, 8], // 4 = HUTAN (berbayar)
+  unlockedVehs: [0, 1, 2, 3, 14, 15],
+});
+const trW = trA.inbox.find((m) => m.t === "welcome");
+rooms.onMessage(trB, {
+  t: "join",
+  code: trW.code,
+  name: "TRADER_B",
+  pilot: 1,
+  coins: 120,
+  unlockedChars: [0, 1, 2, 3, 8],
+  unlockedVehs: [0, 1, 2, 3, 14, 15],
+});
+// 11a. Offer melebihi saldo harus ditolak
+rooms.onMessage(trA, { t: "tradeOffer", to: trB.id, coins: 999 });
+if (!trA.inbox.find((m) => m.t === "tradeError"))
+  throw new Error("trade melebihi saldo koin harus ditolak");
+// 11b. Offer valid -> reject -> saldo tidak berubah
+rooms.onMessage(trA, { t: "tradeOffer", to: trB.id, coins: 50 });
+const trInc1 = trB.inbox.find((m) => m.t === "tradeIncoming");
+if (!trInc1?.trade?.id) throw new Error("tradeIncoming 1 tidak sampai");
+rooms.onMessage(trB, { t: "tradeRespond", tradeId: trInc1.trade.id, accept: false });
+const trRej = trA.inbox.find((m) => m.t === "tradeDone" && m.tradeId === trInc1.trade.id);
+if (!trRej || trRej.accepted !== false) throw new Error("trade reject gagal");
+// 11c. Offer koin + skin -> accept -> saldo & skin berpindah benar + anti-dobel accept ditolak!
+rooms.onMessage(trA, {
+  t: "tradeOffer",
+  to: trB.id,
+  coins: 80,
+  skinKind: "char",
+  skinId: 4,
+  wantCoins: 20,
+});
+const trInc2 = trB.inbox.filter((m) => m.t === "tradeIncoming").at(-1);
+if (!trInc2?.trade?.id) throw new Error("tradeIncoming 2 tidak sampai");
+rooms.onMessage(trB, { t: "tradeRespond", tradeId: trInc2.trade.id, accept: true });
+const trDone = trA.inbox.find((m) => m.t === "tradeDone" && m.tradeId === trInc2.trade.id && m.accepted === true);
+if (!trDone || trDone.fromCoins !== 140 || trDone.toCoins !== 180)
+  throw new Error("trade accept saldo salah: " + JSON.stringify(trDone));
+// Anti-dobel: accept ulang tradeId yang sama harus ditolak!
+const errBeforeDup = trB.inbox.filter((m) => m.t === "tradeError").length;
+rooms.onMessage(trB, { t: "tradeRespond", tradeId: trInc2.trade.id, accept: true });
+if (trB.inbox.filter((m) => m.t === "tradeError").length <= errBeforeDup)
+  throw new Error("anti-dobel accept trade gagal");
+// Anti-dobel skin: trA sudah kehilangan skin char 4, tidak bisa tawarkan lagi
+const errBeforeSkin = trA.inbox.filter((m) => m.t === "tradeError").length;
+rooms.onMessage(trA, { t: "tradeOffer", to: trB.id, coins: 0, skinKind: "char", skinId: 4 });
+if (trA.inbox.filter((m) => m.t === "tradeError").length <= errBeforeSkin)
+  throw new Error("skin yang sudah ditukar tidak boleh ditawarkan lagi");
+// 11d. Pending trade dibatalkan otomatis saat peer keluar
+rooms.onMessage(trA, { t: "tradeOffer", to: trB.id, coins: 30 });
+const trInc3 = trB.inbox.filter((m) => m.t === "tradeIncoming").at(-1);
+rooms.leaveRoom(trA, true);
+if (!trB.inbox.find((m) => m.t === "tradeCancelled" && m.tradeId === trInc3.trade.id))
+  throw new Error("pending trade tidak batal saat pengirim keluar");
+
 console.log(
-  "OK cloudflare/test.mjs LULUS: 8-player/reject-9th/Fuji-course4/tourney-3round/team4-switch/boss-coop/leaderboard-API+SQLite/SOCIAL-ISLAND(create+join+start+sync+emote+chat+lateJoin+resume) + legacy protocol",
+  "OK cloudflare/test.mjs LULUS: 8-player/reject-9th/Fuji-course4/tourney-3round/team4-switch/boss-coop/leaderboard-API+SQLite/SOCIAL-ISLAND(far-districts+lateJoin+resume)/VOICE-RTC-targeted/GUILD/TRADE(accept+reject+insufficient+anti-double+cancel)",
 );

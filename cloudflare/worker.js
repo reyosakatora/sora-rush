@@ -9,10 +9,33 @@ const MAX_COURSE = 4; // 0..4 (termasuk Fuji Malam)
 const MODES = ["race", "team2", "team4", "tourney", "boss", "social"];
 const TOURNEY_PTS = [10, 8, 6, 5, 4, 3, 2, 1];
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const GUILD_COLORS = ["#f6372b", "#ffcb54", "#21e6e3", "#46dc82", "#ff7bac", "#9b6bff"];
+const FREE_CHARS = new Set([0, 1, 2, 3, 8]);
+const FREE_VEHS = new Set([0, 1, 2, 3, 14, 15]);
 
 const cleanName = (n) =>
   String(n || "").replace(/[^\p{L}\p{N} _.-]/gu, "").trim().slice(0, 12).toUpperCase() ||
   "PEMAIN";
+const cleanGuildName = (n) =>
+  String(n || "").replace(/[^\p{L}\p{N} _.-]/gu, "").trim().slice(0, 16).toUpperCase();
+const cleanGuildColor = (c) => (GUILD_COLORS.includes(c) ? c : GUILD_COLORS[0]);
+const cleanGuildTag = (g) => {
+  if (!g || typeof g !== "object") return null;
+  const code = String(g.code || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+  const name = cleanGuildName(g.name);
+  if (!code || !name) return null;
+  return { code, name, color: cleanGuildColor(g.color) };
+};
+const cleanSkinSet = (arr, maxIdx, freeSet) => {
+  const s = new Set(freeSet);
+  if (Array.isArray(arr)) {
+    for (const v of arr) {
+      const n = Number(v) | 0;
+      if (Number.isInteger(n) && n >= 0 && n <= maxIdx) s.add(n);
+    }
+  }
+  return s;
+};
 const cleanChat = (s) =>
   String(s || "").replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, 28);
 const cleanId = (s) =>
@@ -38,6 +61,7 @@ export class SoraRooms {
     this.env = env;
     this.rooms = new Map(); // code -> room
     this.lbMem = new Map(); // fallback jika tanpa SQLite (unit test)
+    this.guildsMem = new Map(); // code -> guild (fallback jika tanpa SQLite)
     this.sql = state?.storage?.sql || null;
     if (this.sql) {
       try {
@@ -52,6 +76,16 @@ export class SoraRooms {
             course INTEGER NOT NULL DEFAULT 0,
             mode TEXT NOT NULL DEFAULT 'race',
             updated_at INTEGER NOT NULL DEFAULT 0
+          )
+        `);
+        this.sql.exec(`
+          CREATE TABLE IF NOT EXISTS guilds (
+            code TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            members_json TEXT NOT NULL,
+            created_at INTEGER NOT NULL DEFAULT 0
           )
         `);
       } catch {
@@ -169,8 +203,167 @@ export class SoraRooms {
     return { ok: true, rank: rank || top.length + 1, entry, top };
   }
 
+  // ---------- Guild Persisten (SQLite DO + fallback) ----------
+  newGuildCode() {
+    for (let k = 0; k < 200; k++) {
+      let c = "G";
+      for (let i = 0; i < 4; i++)
+        c += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+      if (!this.guildGet(c)) return c;
+    }
+    return "G" + crypto.randomUUID().slice(0, 4).toUpperCase();
+  }
+  guildGet(code) {
+    const clean = String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!clean) return null;
+    if (this.sql) {
+      try {
+        const rows = this.sql
+          .exec(
+            `SELECT code, name, color, owner_id AS ownerId, members_json AS membersJson, created_at AS createdAt
+             FROM guilds WHERE code = ?`,
+            clean,
+          )
+          .toArray();
+        if (rows[0]) {
+          const r = rows[0];
+          return {
+            code: r.code,
+            name: r.name,
+            color: r.color,
+            ownerId: r.ownerId,
+            members: JSON.parse(r.membersJson || "[]"),
+            createdAt: r.createdAt,
+          };
+        }
+      } catch {}
+    }
+    return this.guildsMem.get(clean) || null;
+  }
+  guildSave(g) {
+    if (this.sql) {
+      try {
+        this.sql.exec(
+          `INSERT INTO guilds (code, name, color, owner_id, members_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(code) DO UPDATE SET
+             name = excluded.name,
+             color = excluded.color,
+             owner_id = excluded.owner_id,
+             members_json = excluded.members_json`,
+          g.code,
+          g.name,
+          g.color,
+          g.ownerId,
+          JSON.stringify(g.members),
+          g.createdAt,
+        );
+      } catch {
+        this.guildsMem.set(g.code, g);
+      }
+    } else {
+      this.guildsMem.set(g.code, g);
+    }
+  }
+  guildDelete(code) {
+    if (this.sql) {
+      try {
+        this.sql.exec(`DELETE FROM guilds WHERE code = ?`, code);
+      } catch {}
+    }
+    this.guildsMem.delete(code);
+  }
+  guildList() {
+    let list = [];
+    if (this.sql) {
+      try {
+        list = this.sql
+          .exec(
+            `SELECT code, name, color, owner_id AS ownerId, members_json AS membersJson, created_at AS createdAt
+             FROM guilds`,
+          )
+          .toArray()
+          .map((r) => ({
+            code: r.code,
+            name: r.name,
+            color: r.color,
+            ownerId: r.ownerId,
+            members: JSON.parse(r.membersJson || "[]"),
+            createdAt: r.createdAt,
+          }));
+      } catch {
+        list = [...this.guildsMem.values()];
+      }
+    } else {
+      list = [...this.guildsMem.values()];
+    }
+    list.sort((a, b) => b.members.length - a.members.length || b.createdAt - a.createdAt);
+    return list.slice(0, 20);
+  }
+  guildAction(body) {
+    const action = String(body.action || "");
+    const playerId = cleanId(body.playerId);
+    const playerName = cleanName(body.playerName);
+    if (action === "create") {
+      const name = cleanGuildName(body.name);
+      if (name.length < 2) return { status: 400, body: { ok: false, msg: "Nama guild minimal 2 huruf" } };
+      const g = {
+        code: this.newGuildCode(),
+        name,
+        color: cleanGuildColor(body.color),
+        ownerId: playerId,
+        members: [{ id: playerId, name: playerName }],
+        createdAt: Date.now(),
+      };
+      this.guildSave(g);
+      return { status: 200, body: { ok: true, guild: g } };
+    }
+    if (action === "join") {
+      const g = this.guildGet(body.code);
+      if (!g) return { status: 404, body: { ok: false, msg: "Kode guild tidak ditemukan" } };
+      if (!g.members.some((m) => m.id === playerId)) {
+        if (g.members.length >= 30)
+          return { status: 400, body: { ok: false, msg: "Guild penuh (maks 30)" } };
+        g.members.push({ id: playerId, name: playerName });
+        this.guildSave(g);
+      }
+      return { status: 200, body: { ok: true, guild: g } };
+    }
+    if (action === "leave") {
+      const g = this.guildGet(body.code);
+      if (!g) return { status: 200, body: { ok: true } };
+      g.members = g.members.filter((m) => m.id !== playerId);
+      if (!g.members.length) this.guildDelete(g.code);
+      else this.guildSave(g);
+      return { status: 200, body: { ok: true } };
+    }
+    return { status: 400, body: { ok: false, msg: "Aksi guild tidak dikenal" } };
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname.endsWith("/api/guild")) {
+      if (request.method === "GET") {
+        const code = url.searchParams.get("code");
+        if (code) {
+          const g = this.guildGet(code);
+          if (!g) return jsonRes({ ok: false, msg: "Kode guild tidak ditemukan" }, 404);
+          return jsonRes({ ok: true, guild: g });
+        }
+        return jsonRes({ ok: true, guilds: this.guildList() });
+      }
+      if (request.method === "POST") {
+        let body = {};
+        try {
+          body = await request.json();
+        } catch {
+          return jsonRes({ ok: false, msg: "JSON tidak valid" }, 400);
+        }
+        const out = this.guildAction(body);
+        return jsonRes(out.body, out.status);
+      }
+      return jsonRes({ ok: false, msg: "Method tidak didukung" }, 405);
+    }
     if (url.pathname.endsWith("/api/leaderboard")) {
       if (request.method === "GET") {
         const sort = url.searchParams.get("sort") === "time" ? "time" : "points";
@@ -305,12 +498,42 @@ export class SoraRooms {
         veh: p.veh ?? -1,
         team: p.team ?? 0,
         disc: !!p.disconnected,
+        guild: p.guild || null,
+        speaking: !!p.speaking,
       })),
     };
   }
   broadcast(room, msg, exceptId) {
     for (const p of room.players.values())
       if (p.id !== exceptId) p.client.send(msg);
+  }
+  cancelTradesFor(room, playerId, reason = "Pemain keluar") {
+    if (!room?.trades) return;
+    for (const [tid, tr] of [...room.trades.entries()]) {
+      if (tr.from === playerId || tr.to === playerId) {
+        room.trades.delete(tid);
+        const otherId = tr.from === playerId ? tr.to : tr.from;
+        const other = room.players.get(otherId);
+        if (other && !other.disconnected) {
+          other.client.send({ t: "tradeCancelled", tradeId: tid, reason });
+        }
+      }
+    }
+  }
+  lockedCoins(room, playerId) {
+    let sum = 0;
+    if (!room?.trades) return 0;
+    for (const tr of room.trades.values()) {
+      if (tr.from === playerId) sum += tr.coins;
+    }
+    return sum;
+  }
+  isSkinLocked(room, playerId, kind, id) {
+    if (!room?.trades || !kind) return false;
+    for (const tr of room.trades.values()) {
+      if (tr.from === playerId && tr.skinKind === kind && tr.skinId === id) return true;
+    }
+    return false;
   }
   joinRoom(client, room, msg) {
     this.leaveRoom(client, true);
@@ -325,6 +548,11 @@ export class SoraRooms {
       skin: clampNum(msg.skin, -1, 13) | 0,
       veh: clampNum(msg.veh, -1, 17) | 0,
       team: this.balancedTeam(room),
+      guild: cleanGuildTag(msg.guild),
+      speaking: false,
+      coins: clampNum(msg.coins, 0, 999999) | 0,
+      unlockedChars: cleanSkinSet(msg.unlockedChars, 13, FREE_CHARS),
+      unlockedVehs: cleanSkinSet(msg.unlockedVehs, 17, FREE_VEHS),
     });
     room.ver = (room.ver || 0) + 1;
     room.touched = Date.now();
@@ -356,11 +584,14 @@ export class SoraRooms {
     if (!me || me.client !== client) return;
     if (!immediate) {
       me.disconnected = Date.now();
+      me.speaking = false;
+      this.cancelTradesFor(room, client.id, "Koneksi teman putus");
       room.ver = (room.ver || 0) + 1;
       this.broadcast(room, this.lobby(room));
       setTimeout(() => this.sweep(room), 46000);
       return;
     }
+    this.cancelTradesFor(room, client.id, "Teman keluar room");
     room.players.delete(client.id);
     if (!room.players.size) return this.rooms.delete(room.code);
     if (room.hostId === client.id)
@@ -438,6 +669,7 @@ export class SoraRooms {
           started: false,
           ver: 1,
           players: new Map(),
+          trades: new Map(),
           tourney: null,
           boss: null,
           touched: Date.now(),
@@ -617,13 +849,13 @@ export class SoraRooms {
         me.lastState = now;
         if (room.mode === "social" || msg.social) {
           const st = {
-            sx: clampNum(msg.sx, -120, 120),
-            sz: clampNum(msg.sz, -120, 120),
-            sy: clampNum(msg.sy, -10, 40),
+            sx: clampNum(msg.sx, -160, 160),
+            sz: clampNum(msg.sz, -160, 160),
+            sy: clampNum(msg.sy, -10, 60),
             yaw: clampNum(msg.yaw, -7, 7),
-            v: clampNum(msg.v, 0, 120),
+            v: clampNum(msg.v, 0, 140),
             steer: clampNum(msg.steer, -1, 1),
-            act: clampNum(msg.act, 0, 4) | 0,
+            act: clampNum(msg.act, 0, 8) | 0,
           };
           me.social = st;
           this.broadcast(
@@ -728,6 +960,178 @@ export class SoraRooms {
           this.broadcast(room, this.lobby(room));
         }
         break;
+      case "rtc": {
+        // Relay signaling WebRTC HANYA ke peer tujuan (tidak pernah broadcast ke seluruh room!)
+        if (!me || !room) break;
+        const toId = String(msg.to || "");
+        if (!toId || toId === client.id) break;
+        const target = room.players.get(toId);
+        const kind = ["offer", "answer", "ice"].includes(msg.kind) ? msg.kind : "";
+        if (!target || target.disconnected || !kind) break;
+        target.client.send({ t: "rtc", from: client.id, kind, data: msg.data });
+        break;
+      }
+      case "voice": {
+        if (!me || !room) break;
+        me.speaking = !!msg.speaking;
+        this.broadcast(room, { t: "voice", id: client.id, speaking: me.speaking }, client.id);
+        break;
+      }
+      case "guild": {
+        if (!me || !room) break;
+        me.guild = cleanGuildTag(msg.guild);
+        room.ver = (room.ver || 0) + 1;
+        this.broadcast(room, this.lobby(room));
+        break;
+      }
+      case "wallet": {
+        if (!me) break;
+        if (msg.coins !== undefined) me.coins = clampNum(msg.coins, 0, 999999) | 0;
+        if (Array.isArray(msg.unlockedChars))
+          me.unlockedChars = cleanSkinSet(msg.unlockedChars, 13, FREE_CHARS);
+        if (Array.isArray(msg.unlockedVehs))
+          me.unlockedVehs = cleanSkinSet(msg.unlockedVehs, 17, FREE_VEHS);
+        break;
+      }
+      case "tradeOffer": {
+        if (!me || !room) break;
+        const toId = String(msg.to || "");
+        const target = room.players.get(toId);
+        if (!target || target.id === client.id || target.disconnected) {
+          return client.send({ t: "tradeError", msg: "Teman tujuan tidak aktif" });
+        }
+        const offerCoins = clampNum(msg.coins, 0, 999999) | 0;
+        const wantCoins = clampNum(msg.wantCoins, 0, 999999) | 0;
+        const skinKind = msg.skinKind === "char" || msg.skinKind === "veh" ? msg.skinKind : "";
+        const skinId = skinKind
+          ? clampNum(msg.skinId, 0, skinKind === "char" ? 13 : 17) | 0
+          : -1;
+        const wantSkinKind =
+          msg.wantSkinKind === "char" || msg.wantSkinKind === "veh" ? msg.wantSkinKind : "";
+        const wantSkinId = wantSkinKind
+          ? clampNum(msg.wantSkinId, 0, wantSkinKind === "char" ? 13 : 17) | 0
+          : -1;
+        if (offerCoins <= 0 && !skinKind) {
+          return client.send({ t: "tradeError", msg: "Tawarkan minimal koin atau skin" });
+        }
+        if (offerCoins + this.lockedCoins(room, client.id) > me.coins) {
+          return client.send({ t: "tradeError", msg: "Koin tidak cukup untuk tawaran trade" });
+        }
+        if (skinKind) {
+          const ownSet = skinKind === "char" ? me.unlockedChars : me.unlockedVehs;
+          const freeSet = skinKind === "char" ? FREE_CHARS : FREE_VEHS;
+          const tgtSet = skinKind === "char" ? target.unlockedChars : target.unlockedVehs;
+          if (!ownSet.has(skinId) || freeSet.has(skinId)) {
+            return client.send({ t: "tradeError", msg: "Skin tidak dapat ditukar" });
+          }
+          if (this.isSkinLocked(room, client.id, skinKind, skinId)) {
+            return client.send({ t: "tradeError", msg: "Skin sedang menunggu trade lain" });
+          }
+          if (tgtSet.has(skinId)) {
+            return client.send({ t: "tradeError", msg: "Teman sudah memiliki skin ini" });
+          }
+        }
+        room.trades = room.trades || new Map();
+        const tradeId = "TR-" + crypto.randomUUID().slice(0, 8);
+        const trade = {
+          id: tradeId,
+          from: client.id,
+          to: target.id,
+          fromName: me.name,
+          toName: target.name,
+          coins: offerCoins,
+          skinKind,
+          skinId,
+          wantCoins,
+          wantSkinKind,
+          wantSkinId,
+          createdAt: Date.now(),
+        };
+        room.trades.set(tradeId, trade);
+        client.send({ t: "tradeSent", trade });
+        target.client.send({ t: "tradeIncoming", trade });
+        break;
+      }
+      case "tradeRespond": {
+        if (!me || !room || !room.trades) break;
+        const tid = String(msg.tradeId || "");
+        const tr = room.trades.get(tid);
+        if (!tr) {
+          return client.send({ t: "tradeError", msg: "Trade sudah selesai atau tidak ditemukan" });
+        }
+        const accept = !!msg.accept;
+        if (accept && tr.to !== client.id) {
+          return client.send({ t: "tradeError", msg: "Hanya penerima yang bisa menyetujui" });
+        }
+        if (!accept && tr.to !== client.id && tr.from !== client.id) break;
+        // Hapus dulu agar anti-dobel accept/replay
+        room.trades.delete(tid);
+        const fromP = room.players.get(tr.from);
+        const toP = room.players.get(tr.to);
+        if (!accept) {
+          fromP?.client.send({ t: "tradeDone", tradeId: tid, accepted: false, trade: tr });
+          toP?.client.send({ t: "tradeDone", tradeId: tid, accepted: false, trade: tr });
+          break;
+        }
+        if (!fromP || !toP || fromP.disconnected || toP.disconnected) {
+          fromP?.client.send({ t: "tradeError", msg: "Teman keluar, trade dibatalkan" });
+          toP?.client.send({ t: "tradeError", msg: "Teman keluar, trade dibatalkan" });
+          break;
+        }
+        if (fromP.coins < tr.coins || toP.coins < tr.wantCoins) {
+          const err = { t: "tradeError", msg: "Koin tidak mencukupi saat konfirmasi" };
+          fromP.client.send(err);
+          toP.client.send(err);
+          break;
+        }
+        if (tr.skinKind) {
+          const ownSet = tr.skinKind === "char" ? fromP.unlockedChars : fromP.unlockedVehs;
+          if (!ownSet.has(tr.skinId)) {
+            const err = { t: "tradeError", msg: "Skin sudah tidak dimiliki pengirim" };
+            fromP.client.send(err);
+            toP.client.send(err);
+            break;
+          }
+        }
+        if (tr.wantSkinKind) {
+          const tgtSet = tr.wantSkinKind === "char" ? toP.unlockedChars : toP.unlockedVehs;
+          const freeSet = tr.wantSkinKind === "char" ? FREE_CHARS : FREE_VEHS;
+          if (!tgtSet.has(tr.wantSkinId) || freeSet.has(tr.wantSkinId)) {
+            const err = { t: "tradeError", msg: "Skin diminta tidak tersedia" };
+            fromP.client.send(err);
+            toP.client.send(err);
+            break;
+          }
+        }
+        // Transfer atomik
+        fromP.coins = Math.max(0, fromP.coins - tr.coins + tr.wantCoins);
+        toP.coins = Math.max(0, toP.coins + tr.coins - tr.wantCoins);
+        if (tr.skinKind === "char") {
+          fromP.unlockedChars.delete(tr.skinId);
+          toP.unlockedChars.add(tr.skinId);
+        } else if (tr.skinKind === "veh") {
+          fromP.unlockedVehs.delete(tr.skinId);
+          toP.unlockedVehs.add(tr.skinId);
+        }
+        if (tr.wantSkinKind === "char") {
+          toP.unlockedChars.delete(tr.wantSkinId);
+          fromP.unlockedChars.add(tr.wantSkinId);
+        } else if (tr.wantSkinKind === "veh") {
+          toP.unlockedVehs.delete(tr.wantSkinId);
+          fromP.unlockedVehs.add(tr.wantSkinId);
+        }
+        const payload = {
+          t: "tradeDone",
+          tradeId: tid,
+          accepted: true,
+          trade: tr,
+          fromCoins: fromP.coins,
+          toCoins: toP.coins,
+        };
+        fromP.client.send(payload);
+        toP.client.send(payload);
+        break;
+      }
       case "leave":
         this.leaveRoom(client, true);
         break;
@@ -740,7 +1144,7 @@ async function serve(request, env) {
   const path = url.pathname;
   if (path === "/sora-rush")
     return Response.redirect(url.origin + "/sora-rush/" + url.search, 308);
-  if (path.endsWith("/ws") || path.endsWith("/api/leaderboard")) {
+  if (path.endsWith("/ws") || path.endsWith("/api/leaderboard") || path.endsWith("/api/guild")) {
     const id = env.ROOMS.idFromName("global");
     return env.ROOMS.get(id).fetch(request);
   }
