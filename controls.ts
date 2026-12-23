@@ -1,7 +1,8 @@
 /**
- * Capture each finger independently. Direction follows the thumb as it slides
- * over the pair of arrow keys, with a small hysteresis zone down the seam.
- * Slide up from drift to the centre of the gift to play with two thumbs.
+ * Multi-touch phone controls for racing:
+ * - Virtual analog steering joystick (#steerStick) with smooth drag & instant left/right tap.
+ * - Optional large ergonomic button pair (KeyA / KeyD) when user chooses button mode.
+ * - Independent right-thumb action buttons (REM / DRIFT / ITEM), including slide-up from DRIFT to ITEM.
  */
 type Hold = { key: string; target: HTMLElement; swipeUsed?: boolean };
 const steering = (key: string) => key === "KeyA" || key === "KeyD";
@@ -10,9 +11,12 @@ const pedal = (key: string) => key === "KeyS" || key === "Space";
 export function bindControls(
   down: (key: string) => void,
   up: (key: string) => void,
+  onAnalog?: (x: number, active: boolean) => void,
 ): () => void {
   const pad = document.getElementById("touch")!;
   const hud = document.getElementById("hud")!;
+  const stick = document.getElementById("steerStick");
+  const knob = document.getElementById("steerKnob");
   const buttons = new Map(
     Array.from(
       hud.querySelectorAll<HTMLButtonElement>("[data-key]"),
@@ -21,6 +25,53 @@ export function bindControls(
   );
   const fingers = new Map<number, Hold>();
   let active = new Set<string>();
+  let stickPointerId: number | null = null;
+
+  function updateStickVisual(nx: number, ny: number, held: boolean) {
+    if (!stick || !knob) return;
+    const rect = stick.getBoundingClientRect();
+    const maxR = Math.max(24, rect.width * 0.34);
+    const px = nx * maxR;
+    const py = ny * maxR * 0.38;
+    knob.style.transform = `translate3d(${px.toFixed(1)}px, ${py.toFixed(1)}px, 0)`;
+    stick.classList.toggle("held", held);
+    stick.classList.toggle("dir-l", held && nx < -0.14);
+    stick.classList.toggle("dir-r", held && nx > 0.14);
+  }
+
+  function applyStickFromEvent(event: PointerEvent) {
+    if (!stick) return;
+    const r = stick.getBoundingClientRect();
+    const cx = r.left + r.width * 0.5;
+    const cy = r.top + r.height * 0.5;
+    const maxR = Math.max(24, r.width * 0.36);
+    const rawX = (event.clientX - cx) / maxR;
+    const rawY = (event.clientY - cy) / maxR;
+    const len = Math.hypot(rawX, rawY);
+    const clampedX = len > 1 ? rawX / len : rawX;
+    const clampedY = len > 1 ? rawY / len : rawY;
+    const dead = 0.08;
+    const magX = Math.abs(clampedX);
+    const outX =
+      magX <= dead
+        ? 0
+        : Math.sign(clampedX) * Math.min(1, (magX - dead) / (1 - dead));
+    updateStickVisual(clampedX, clampedY, true);
+    onAnalog?.(outX, true);
+  }
+
+  function releaseStick() {
+    if (stickPointerId === null) return;
+    const id = stickPointerId;
+    stickPointerId = null;
+    if (stick?.hasPointerCapture(id)) {
+      try {
+        stick.releasePointerCapture(id);
+      } catch {}
+    }
+    updateStickVisual(0, 0, false);
+    onAnalog?.(0, false);
+  }
 
   function sync() {
     // When two fingers overlap during a change of direction, the newer
@@ -46,11 +97,16 @@ export function bindControls(
   }
 
   function reset() {
+    releaseStick();
     const captured = Array.from(fingers);
     fingers.clear();
     sync();
     for (const [id, { target }] of captured) {
-      if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
+      if (target.hasPointerCapture(id)) {
+        try {
+          target.releasePointerCapture(id);
+        } catch {}
+      }
     }
   }
 
@@ -64,10 +120,21 @@ export function bindControls(
 
   function press(event: PointerEvent) {
     if (event.button !== 0 || hud.hidden) return;
+    if (stick && (event.target as Element).closest("#steerStick")) {
+      event.preventDefault();
+      stickPointerId = event.pointerId;
+      stick.setPointerCapture(event.pointerId);
+      applyStickFromEvent(event);
+      return;
+    }
     let target = (event.target as Element).closest<HTMLElement>("[data-key]");
     let key = target?.dataset.key;
-    // The full rocker is sensitive, including the space between arrows.
-    if (!key && (event.target as Element).closest("#steer")) {
+    // The full rocker is sensitive in button mode, including the space between arrows.
+    if (
+      !key &&
+      document.body.dataset.ctrl === "buttons" &&
+      (event.target as Element).closest("#steer")
+    ) {
       key = event.clientX < midpoint("KeyA", "KeyD") ? "KeyA" : "KeyD";
       target = buttons.get(key)!;
     }
@@ -79,6 +146,14 @@ export function bindControls(
   }
 
   function move(event: PointerEvent) {
+    if (stickPointerId === event.pointerId) {
+      if (event.pointerType === "mouse" && !(event.buttons & 1)) {
+        releaseStick();
+        return;
+      }
+      applyStickFromEvent(event);
+      return;
+    }
     const finger = fingers.get(event.pointerId);
     if (!finger) return;
     if (event.pointerType === "mouse" && !(event.buttons & 1)) {
@@ -98,7 +173,7 @@ export function bindControls(
           event.clientX - r.left - r.width / 2,
           event.clientY - r.top - r.height / 2,
         );
-        if (distance < r.width * 0.4) {
+        if (distance < r.width * 0.45) {
           finger.swipeUsed = true;
           down("KeyF");
           up("KeyF");
@@ -129,6 +204,10 @@ export function bindControls(
   }
 
   function release(event: PointerEvent) {
+    if (stickPointerId === event.pointerId) {
+      releaseStick();
+      return;
+    }
     if (fingers.delete(event.pointerId)) sync();
   }
 

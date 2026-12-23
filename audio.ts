@@ -4,7 +4,29 @@
  * rhythm and articulation survive a busy render thread on a phone.
  */
 import * as R from "./race";
-import { track } from "./courses";
+import { track, course } from "./courses";
+
+const VOL_MUSIC_KEY = "soraVolMusic";
+const VOL_SFX_KEY = "soraVolSfx";
+let musicVol = 0.8;
+let sfxVol = 0.9;
+try {
+  const vm = Number(localStorage.getItem(VOL_MUSIC_KEY));
+  if (Number.isFinite(vm) && vm >= 0 && vm <= 1) musicVol = vm;
+  const vs = Number(localStorage.getItem(VOL_SFX_KEY));
+  if (Number.isFinite(vs) && vs >= 0 && vs <= 1) sfxVol = vs;
+} catch {}
+
+export function getAudioLevels() {
+  return { music: musicVol, sfx: sfxVol, muted };
+}
+export function currentTrackTitle() {
+  if (R.state === "social") return "SOCIAL ISLAND CHILL";
+  if (R.gameMode === "boss" && R.state === "race") return "RYUJIN BOSS THEME";
+  if (course === 4) return "FUJI MALAM NOCTURNE";
+  if (course === 2) return "NEON KAZE SYNTH";
+  return "KAZE NO UTA";
+}
 
 const tau = Math.PI * 2;
 const hz = (note: number) => 440 * 2 ** ((note - 69) / 12);
@@ -154,6 +176,28 @@ const melody = [
   [0, 76, 3, 3, 74, 1, 4, 73, 3, 8, 69, 3, 12, 64, 1, 13, 67, 1, 14, 69, 2],
 ];
 
+// Variasi melodi malam (Fuji Malam / Neon) dan Boss Naga (pentatonik Jepang dramatis).
+const nightMelody = [
+  [0, 69, 3, 4, 72, 2, 6, 74, 4, 10, 76, 2, 12, 79, 4],
+  [0, 76, 2, 2, 74, 2, 4, 72, 4, 8, 69, 3, 12, 67, 4],
+  [0, 69, 2, 2, 72, 2, 4, 76, 4, 8, 79, 2, 10, 81, 2, 12, 76, 4],
+  [0, 74, 3, 4, 72, 2, 6, 69, 4, 12, 64, 4],
+  [0, 79, 4, 4, 76, 2, 6, 74, 2, 8, 72, 4, 12, 74, 4],
+  [0, 72, 2, 2, 69, 2, 4, 67, 4, 8, 69, 2, 10, 72, 2, 12, 74, 4],
+  [0, 76, 3, 4, 79, 2, 6, 81, 4, 10, 79, 2, 12, 76, 4],
+  [0, 74, 2, 2, 72, 2, 4, 69, 4, 8, 67, 2, 10, 69, 2, 12, 74, 4],
+];
+const bossMelody = [
+  [0, 62, 2, 2, 62, 2, 4, 65, 2, 6, 69, 2, 8, 68, 2, 10, 65, 2, 12, 62, 4],
+  [0, 62, 2, 2, 69, 2, 4, 74, 2, 6, 73, 2, 8, 74, 2, 10, 69, 2, 12, 65, 4],
+  [0, 67, 2, 2, 67, 2, 4, 70, 2, 6, 74, 2, 8, 73, 2, 10, 70, 2, 12, 67, 4],
+  [0, 69, 2, 2, 72, 2, 4, 74, 2, 6, 77, 2, 8, 76, 4, 12, 73, 4],
+  [0, 74, 2, 2, 74, 2, 4, 77, 2, 6, 81, 2, 8, 80, 2, 10, 77, 2, 12, 74, 4],
+  [0, 70, 2, 2, 70, 2, 4, 74, 2, 6, 72, 2, 8, 69, 4, 12, 65, 4],
+  [0, 67, 2, 2, 70, 2, 4, 74, 2, 6, 77, 2, 8, 79, 4, 12, 76, 4],
+  [0, 81, 2, 2, 79, 2, 4, 77, 2, 6, 76, 2, 8, 74, 2, 10, 73, 2, 12, 69, 4],
+];
+
 class Soundtrack {
   private bank;
   private master;
@@ -191,8 +235,11 @@ class Soundtrack {
     this.master.gain.value = 0.84;
     limiter.connect(this.master).connect(ctx.destination);
     this.fx = ctx.createGain();
+    this.fx.gain.value = sfxVol;
     this.atmosphere = ctx.createGain();
+    this.atmosphere.gain.value = sfxVol;
     this.band = ctx.createGain();
+    this.band.gain.value = musicVol * 0.52;
     this.music = ctx.createBiquadFilter();
     this.music.type = "lowpass";
     this.music.frequency.value = 12000;
@@ -261,6 +308,23 @@ class Soundtrack {
     this.muted = muted;
     this.syncPower();
     if (!muted) this.cue("click");
+  }
+  applyLevels() {
+    const bandBase =
+      this.section === "race"
+        ? 0.78
+        : this.section === "menu" || this.section === "social"
+          ? 0.52
+          : 0;
+    const atmoBase =
+      this.section === "race" ||
+      this.section === "menu" ||
+      this.section === "social"
+        ? 1
+        : 0;
+    this.target(this.band.gain, bandBase * musicVol, 0.04);
+    this.target(this.fx.gain, sfxVol, 0.03);
+    this.target(this.atmosphere.gain, atmoBase * sfxVol, 0.045);
   }
   resume() {
     if (!this.muted && this.ctx.state !== "running") this.syncPower();
@@ -376,57 +440,59 @@ class Soundtrack {
         pan,
         length,
       );
-    const menu = this.section === "menu";
+    const menu = this.section === "menu" || this.section === "social";
     const final = this.lap === 2;
+    const isBoss = !menu && R.gameMode === "boss";
+    const isNight = this.section !== "social" && (course === 4 || course === 2);
     if (!beat) {
-      note("strings", third, 0.17, -0.55, 16);
-      note("strings", fifth, 0.14, 0.48, 16);
+      note("strings", third, isNight ? 0.14 : 0.17, -0.55, 16);
+      note("strings", fifth, isNight ? 0.12 : 0.14, 0.48, 16);
       note("strings", high, 0.12, 0.17, 16);
     }
     if (menu) {
       if (beat % 4 === 0)
         note(
-          "koto",
+          isNight ? "bell" : "koto",
           [root + 12, fifth, high, third + 12][beat / 4],
-          0.24,
+          isNight ? 0.17 : 0.24,
           beat % 8 ? -0.36 : 0.32,
         );
       if (beat === 10) note("bell", high + 12, 0.12, 0.37);
-      if (!beat && bar % 2 === 0) note("flute", high + 12, 0.1, -0.28, 7);
+      if (!beat && bar % 2 === 0) note("flute", high + 12, 0.12, -0.28, 7);
       return;
     }
     const fill = bar === 7 && beat >= 8;
-    if ([0, 8, bar % 2 ? 10 : 6].includes(beat) || (final && beat === 14))
-      play("kick", 0.52);
-    if (beat === 4 || beat === 12) play("snare", 0.32, 1, 0.08);
+    if ([0, 8, bar % 2 ? 10 : 6].includes(beat) || ((final || isBoss) && beat === 14))
+      play("kick", isBoss ? 0.6 : 0.52);
+    if (beat === 4 || beat === 12) play("snare", isBoss ? 0.38 : 0.32, 1, 0.08);
     if (beat % 2 === 0)
       play("hat", beat % 4 ? 0.135 : 0.069, beat % 4 ? 0.84 : 1.04, -0.35);
-    if ((!beat && bar % 2 === 0) || fill)
+    if ((!beat && bar % 2 === 0) || fill || (isBoss && (beat === 0 || beat === 6 || beat === 12)))
       play(
         "taiko",
-        beat % 2 ? 0.13 : 0.32,
+        beat % 2 ? 0.15 : isBoss ? 0.42 : 0.32,
         1 + (beat % 3) * 0.17,
         beat % 2 ? -0.31 : 0.28,
       );
     if ((beat === 3 || beat === 11) && !fill) play("stick", 0.125, 1.3, 0.5);
-    if (beat % 4 === 0 || beat === 6 || beat === 14)
+    if (beat % 4 === 0 || beat === 6 || beat === 14 || (isBoss && beat % 2 === 0))
       note(
         "bass",
         root + (beat === 6 ? 12 : beat === 14 ? 7 : 0),
-        beat % 4 ? 0.23 : 0.32,
+        beat % 4 ? 0.23 : isBoss ? 0.38 : 0.32,
         0,
         beat % 4 ? 1.8 : 3.4,
       );
-    if (beat % 4 === 2 || (final && beat % 4 === 1)) {
+    if (beat % 4 === 2 || ((final || isBoss) && beat % 4 === 1)) {
       const tones = [third, fifth, high, fifth + 12];
       note(
-        "koto",
+        isNight && !isBoss ? "bell" : "koto",
         tones[(Math.floor(beat / 4) + phrase) % 4],
         0.16,
         beat % 8 < 4 ? -0.5 : 0.5,
       );
     }
-    const line = melody[bar];
+    const line = (isBoss ? bossMelody : isNight ? nightMelody : melody)[bar];
     for (let i = 0; i < line.length; i += 3)
       if (line[i] === beat) {
         let n = line[i + 1],
@@ -449,8 +515,21 @@ class Soundtrack {
   private schedule = () => {
     if (this.muted || document.hidden || this.ctx.state !== "running") return;
     const now = this.ctx.currentTime;
-    const step =
-      15 / (this.section === "menu" ? 91 : this.lap === 2 ? 164 : 152);
+    const bpm =
+      this.section === "social"
+        ? 86
+        : this.section === "menu"
+        ? course === 4
+          ? 84
+          : 91
+        : R.gameMode === "boss"
+          ? 168
+          : this.lap === 2
+            ? 164
+            : course === 4
+              ? 146
+              : 152;
+    const step = 15 / bpm;
     if (this.nextBeat < now) this.nextBeat = now + 0.018;
     while (this.nextBeat < now + 0.38) {
       this.score(this.nextBeat, this.pulse++, step);
@@ -463,23 +542,14 @@ class Soundtrack {
       const prev = this.section;
       this.section = section;
       this.stopClock();
-      this.target(
-        this.band.gain,
-        section === "race" ? 0.75 : section === "menu" ? 0.52 : 0,
-        0.04,
-      );
-      this.target(
-        this.atmosphere.gain,
-        section === "race" || section === "menu" ? 1 : 0,
-        0.045,
-      );
-      if (section === "race" || section === "menu") {
+      this.applyLevels();
+      if (section === "race" || section === "menu" || section === "social") {
         if (prev !== "paused" || section === "menu") this.pulse = 0;
         this.nextBeat = this.ctx.currentTime + 0.03;
       }
     }
     if (
-      (section === "race" || section === "menu") &&
+      (section === "race" || section === "menu" || section === "social") &&
       this.interval === undefined
     ) {
       this.schedule();
@@ -667,6 +737,42 @@ class Soundtrack {
         run("bell", [74, 78, 81, 86], 0.052, 0.33);
         this.voice("stick", t, 0.23, 1.6);
         break;
+      case "coin":
+        run("bell", [81, 88], 0.042, 0.24);
+        break;
+      case "buy":
+        run("bell", [74, 81, 86, 93], 0.055, 0.36);
+        this.voice("koto", t + 0.12, 0.32, 1.5);
+        break;
+      case "daily":
+        run("koto", [69, 74, 78, 81, 86], 0.06, 0.36);
+        run("bell", [81, 86, 93], 0.09, 0.34);
+        break;
+      case "bossRoar":
+        this.voice("taiko", t, 0.78, 0.58);
+        this.voice("bass", t, 0.65, 1.4, 0, this.fx, 0.68, 0.45);
+        this.rush(t, 1200, 180, 0.65, 0.44);
+        break;
+      case "bossHit":
+        this.voice("taiko", t, 0.8, 0.85);
+        this.voice("snare", t, 0.52, 0.9);
+        this.rush(t, 3200, 260, 0.48, 0.42);
+        run("bell", [74, 86], 0.045, 0.34);
+        break;
+      case "bossDefeat":
+        this.transition("finish");
+        this.voice("taiko", t, 0.82, 0.72);
+        this.voice("taiko", t + 0.22, 0.7, 1.0);
+        this.voice("taiko", t + 0.48, 0.84, 1.32);
+        this.rush(t, 520, 4800, 0.9, 0.34);
+        run("koto", [62, 69, 74, 77, 81, 86, 93], 0.1, 0.46);
+        run("bell", [74, 81, 86, 93], 0.22, 0.38);
+        break;
+      case "tourneyWin":
+        this.voice("taiko", t, 0.72, 1.1);
+        run("bell", [74, 78, 81, 86, 93], 0.08, 0.4);
+        run("koto", [62, 69, 74, 81, 86], 0.09, 0.4);
+        break;
       case "shield":
         run("bell", [62, 69, 76, 81, 88], 0.055, 0.34);
         this.rush(t, 5100, 880, 0.56, 0.14);
@@ -743,6 +849,20 @@ export function unlock() {
 export function setMuted(value: boolean) {
   muted = value;
   audio?.mute(value);
+}
+export function setMusicVolume(v: number) {
+  musicVol = clamp(v);
+  try {
+    localStorage.setItem(VOL_MUSIC_KEY, String(musicVol));
+  } catch {}
+  audio?.applyLevels();
+}
+export function setSfxVolume(v: number) {
+  sfxVol = clamp(v);
+  try {
+    localStorage.setItem(VOL_SFX_KEY, String(sfxVol));
+  } catch {}
+  audio?.applyLevels();
 }
 export function updateAudio(dt: number, phase?: number) {
   audio?.update(dt, phase);

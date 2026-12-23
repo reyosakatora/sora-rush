@@ -65,12 +65,49 @@ const snow = {
   tunnel: [1840, 2080],
   points: dusk.points.map(([x, y, z]) => [-x, y, z]),
 };
-export const tracks = [sakura, dusk, neon, snow];
+// Fuji Malam: lintasan malam mengelilingi Gunung Fuji bersalju, danau bulan, dan lorong torii lentera.
+const fuji = {
+  ...sakura,
+  length: 2000,
+  gifts: [165, 445, 760, 1110, 1380, 1740],
+  boost: [285, 590, 960, 1270, 1680, 1895],
+  jump: 515,
+  water: [620, 1020],
+  tunnel: [1420, 1650],
+  points: [
+    [0, 0, 0],
+    [95, 2, 0],
+    [195, 10, 18],
+    [275, 18, 86],
+    [290, 14, 172],
+    [238, 6, 245],
+    [155, -4, 290],
+    [120, -10, 355],
+    [172, -12, 430],
+    [258, -6, 468],
+    [295, 4, 540],
+    [236, 12, 610],
+    [138, 16, 622],
+    [40, 11, 578],
+    [-48, 4, 520],
+    [-142, -4, 512],
+    [-228, -9, 462],
+    [-276, -4, 385],
+    [-264, 5, 298],
+    [-204, 10, 232],
+    [-176, 6, 152],
+    [-198, 2, 74],
+    [-145, 0, 14],
+    [-76, 0, 0],
+  ],
+};
+export const tracks = [sakura, dusk, neon, snow, fuji];
 export const courseNames = [
   "Sakura Skyway",
   "Senja Heights",
   "Neon Night",
   "Snow Peak",
+  "Fuji Malam",
 ];
 export let course = 0;
 export let track = tracks[0];
