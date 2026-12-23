@@ -93,16 +93,19 @@
 }
 #display section {
   display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: clamp(6px, 1.5vmin, 14px);
+  margin-top: 3.5vmin;
+}
+#display #padSizes {
   grid-template-columns: repeat(3, 1fr);
-  gap: clamp(6px, 1.7vmin, 16px);
-  margin-top: 4vmin;
 }
 #display section button {
   min-width: 0;
   background: #2c4062;
-  padding: 3.3vmin 0.25em;
-  font-size: clamp(13px, 3vmin, 21px);
-  line-height: 1.4;
+  padding: 2.8vmin 0.25em;
+  font-size: clamp(12px, 2.6vmin, 19px);
+  line-height: 1.35;
   border: 2px solid transparent;
 }
 #display section button[aria-pressed="true"] {
@@ -218,6 +221,14 @@ body:has(#display[open]) #panel {
   }
   #display {
     max-height: 96dvh;
+  }
+}
+@media (max-width: 560px) {
+  #display section {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  #display #padSizes {
+    grid-template-columns: repeat(3, 1fr);
   }
 }
 @media (max-height: 360px) {

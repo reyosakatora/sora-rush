@@ -21,6 +21,12 @@ body {
   --cream: #fff6da;
   --red: #f6372b;
 }
+body[data-course="2"] {
+  background: #05071b;
+}
+body[data-course="4"] {
+  background: #030616;
+}
 canvas,
 aside,
 #rotate {
@@ -46,6 +52,7 @@ header {
   left: 4%;
   right: 4%;
   gap: 1.3vmin;
+  justify-content: flex-end;
 }
 #brand {
   margin-right: auto;
@@ -122,7 +129,7 @@ main {
   background: #ff5431;
   scale: 1.04;
 }
-b {
+#go b {
   font: bold 0.76em sans-serif;
   letter-spacing: -0.25em;
   margin-left: 0.5em;
@@ -383,7 +390,7 @@ meter::-webkit-meter-bar {
   border-radius: 0;
 }
 meter::-webkit-meter-optimum-value {
-  background: linear-gradient(90deg, #ff3029, #ffbf35);
+  background: #ffbd34;
 }
 #effects {
   bottom: 3.5%;
@@ -391,7 +398,7 @@ meter::-webkit-meter-optimum-value {
   transform: skew(-6deg);
 }
 #item {
-  bottom: 14%;
+  bottom: 19%;
   right: 3%;
   background: var(--ink);
   color: var(--cream);
@@ -490,28 +497,6 @@ main {
   position: relative;
   overflow: hidden;
 }
-#go:after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    110deg,
-    transparent 30%,
-    #fff6 40%,
-    transparent 48%
-  );
-  transform: translateX(-100%);
-  animation: sheen 5s infinite;
-}
-@keyframes sheen {
-  70% {
-    transform: translateX(-100%);
-  }
-  95%,
-  100% {
-    transform: translateX(110%);
-  }
-}
 #personal {
   display: inline-block;
   margin-top: 3.3cqw;
@@ -583,15 +568,15 @@ footer {
 #hud #item.ready {
   box-shadow:
     0 0 0 0.45vmin #15203c,
-    0 0 3vmin #ffbf22;
-  background: linear-gradient(145deg, #dc271c, #f6681d);
+    0 0.5vmin 0 #15203c;
+  background: #f6372b;
   border-color: #ffdc6b;
 }
 #hud #item.ready svg {
   filter: drop-shadow(0.26vmin 0.33vmin #17213d);
 }
 #hud #speed.boost {
-  background: linear-gradient(105deg, #ff4f16, #ef2322);
+  background: #f6372b;
 }
 #hud #speed.boost strong {
   color: #ffec71;
@@ -614,8 +599,7 @@ footer {
   line-height: 2.78vmin;
 }
 aside {
-  background: #111b34a8;
-  backdrop-filter: blur(4px);
+  background: #101b34d6;
 }
 aside > div {
   box-shadow:
@@ -920,11 +904,10 @@ button:focus-visible {
     font-style: italic;
     letter-spacing: 0.045em;
     border: clamp(2px, 0.7vmin, 3.5px) solid #fff4d9;
-    background: linear-gradient(155deg, #223657ee, #0c1834ed);
+    background: #162444;
     box-shadow:
       0 0 0 1.5px #14203b,
-      0 0.95vmin 0 #121b38,
-      inset 0 0.62vmin 0 #ffffff2a;
+      0 0.85vmin 0 #0c142a;
     transition:
       background-color 0.08s,
       box-shadow 0.08s;
@@ -962,7 +945,7 @@ button:focus-visible {
     width: var(--drift-size);
     height: var(--drift-size);
     font: clamp(15px, calc(var(--pad) * 0.205), 24px) "Racing Sans One";
-    background: linear-gradient(154deg, #ff5834, #d31d23);
+    background: #f6372b;
     text-shadow: 0 0.1em #9c1420;
   }
   #pedals [data-key="Space"] svg {
@@ -977,12 +960,11 @@ button:focus-visible {
   }
   #hud #item.ready {
     color: #fff6db;
-    background: linear-gradient(155deg, #f65c27, #d62122);
+    background: #f6372b;
     border-color: #ffdc6b;
     box-shadow:
       0 0 0 1.5px #14203b,
-      0 0.95vmin 0 #121b38,
-      0 0 3vmin #ffbf22;
+      0 0.85vmin 0 #0c142a;
   }
   #touch button.held,
   #hud #item.held {
@@ -990,8 +972,7 @@ button:focus-visible {
     color: var(--ink);
     box-shadow:
       0 0 0 2px var(--ink),
-      0 0.25vmin 0 #121b38,
-      inset 0 0.66vmin 0 #d7923c;
+      0 0.25vmin 0 #121b38;
     transform: translateY(0.65vmin);
     text-shadow: none;
   }
@@ -1002,10 +983,10 @@ button:focus-visible {
     text-shadow: none;
     box-shadow:
       0 0 0 2px var(--ink),
-      0 0 4vmin #ffc138;
+      0 0.6vmin 0 #0c142a;
   }
   #pedals [data-key="Space"].held:not(.charged) {
-    background: linear-gradient(154deg, #cf2923, #aa171e);
+    background: #c6241d;
     color: white;
   }
   #notice,
@@ -1123,4 +1104,67 @@ button:focus-visible {
   #meta {
     display: none;
   }
+}
+
+/* Phone ergonomis + joystick (lengkapkan edit Neon/Opus) */
+#topMoreBtn{display:none}
+#steerStick,#socStick{display:none}
+body[data-pad="compact"]{--pad-scale:.86}
+body[data-pad="large"]{--pad-scale:1.18}
+#ctrlModes,#padSizes{display:flex;gap:8px}
+#ctrlModes button,#padSizes button{flex:1;min-height:48px}
+#ctrlModes button[aria-pressed="true"],#padSizes button[aria-pressed="true"]{background:#f6372b;color:#fff6da;border-color:#ffcb54}
+@media (pointer:coarse),(max-width:950px){
+  body{--pad:calc(clamp(68px,min(24dvh,13vw),118px)*var(--pad-scale,1))}
+  #topMoreBtn{display:flex;align-items:center;justify-content:center}
+  header:not(.more-open) #sound,header:not(.more-open) #volBtn,header:not(.more-open) #full{display:none}
+  header.more-open{flex-wrap:wrap;justify-content:flex-end}
+  body[data-ctrl="stick"] #steer>button{display:none}
+  body[data-ctrl="buttons"] #steerStick{display:none!important}
+  #steerStick,#socStick{
+    display:block;position:relative;flex:0 0 auto;pointer-events:auto;touch-action:none;
+    width:calc(var(--pad)*1.55);height:calc(var(--pad)*1.55);border-radius:50%;
+    background:radial-gradient(circle at 50% 42%,#2b4476 0 34%,#162444 68%,#101c36 100%);
+    border:3px solid #fff4d9;box-shadow:0 0 0 1.5px #14203b,0 .85vmin 0 #0c142a,inset 0 0 0 10px #ffffff14;
+  }
+  #socStick{width:clamp(118px,34dvh,168px);height:clamp(118px,34dvh,168px)}
+  #steerKnob,#socKnob{
+    position:absolute;left:50%;top:50%;width:44%;height:44%;margin:-22% 0 0 -22%;border-radius:50%;
+    background:radial-gradient(circle at 38% 32%,#fff6da,#ffcb54 55%,#f6372b 130%);
+    border:3px solid #11213e;box-shadow:0 5px 0 #080f22;pointer-events:none;
+  }
+  #steerStick.held,#socStick.held{border-color:#ffcb54;background:radial-gradient(circle at 50% 42%,#3a5a9c 0 34%,#1d3260 70%,#101c36 100%)}
+  .st-arr{position:absolute;color:#fff6da;font-size:clamp(14px,4dvh,22px);line-height:1;pointer-events:none;opacity:.9}
+  .st-l{left:9%;top:50%;transform:translateY(-50%)}.st-r{right:9%;top:50%;transform:translateY(-50%)}
+  .st-u{top:7%;left:50%;transform:translateX(-50%)}.st-d{bottom:7%;left:50%;transform:translateX(-50%)}
+  #steerStick.dir-l .st-l,#steerStick.dir-r .st-r{color:#ffcb54;opacity:1}
+  body[data-ctrl="stick"] #socDpad{display:none}
+  body[data-ctrl="buttons"] #socStick{display:none!important}
+  #socDpad{display:flex;flex-direction:column;align-items:center;gap:8px}
+  #socTouch button{width:64px;height:60px;border-radius:16px;font-size:18px}
+  #socTouch #socHopBtn{width:92px;height:92px;font-size:14px}
+  #socPadLeft{bottom:max(14px,env(safe-area-inset-bottom));left:var(--safe-l,14px)}
+  #socPadRight{bottom:max(14px,env(safe-area-inset-bottom));right:var(--safe-r,14px)}
+  #socialTopBtns button{min-height:48px;padding:8px 12px;font-size:13px}
+  #emoteBar{bottom:max(10px,env(safe-area-inset-bottom));max-width:min(46vw,340px)}
+  #emoteBar button{flex-basis:52px;width:52px;height:50px}
+  #pedals button{min-width:64px;min-height:64px}
+}
+@media (max-height:370px) and (pointer:coarse){
+  #socStick{width:112px;height:112px}
+  #socTouch button{width:56px;height:52px}
+  #socTouch #socHopBtn{width:78px;height:78px}
+  #emoteBar button{flex-basis:46px;width:46px;height:44px}
+}
+@media (pointer:coarse),(max-width:950px){
+  body{--top-btn:clamp(52px,11dvh,62px)}
+  #socialTopBtns button{min-height:56px}
+  #socTouch #socHopBtn{flex-direction:column;gap:0;padding:6px 2px;overflow:hidden}
+  #socTouch #socHopBtn svg{width:26px;height:26px}
+  #socTouch #socHopBtn span{font-size:11px;letter-spacing:.02em}
+  #emoteBar button{flex-basis:56px;width:56px;height:54px}
+}
+@media (pointer:coarse),(max-width:950px){
+  #pilot{gap:8px}
+  #menuTools button{min-height:48px}
 }

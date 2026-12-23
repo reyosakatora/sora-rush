@@ -14,7 +14,7 @@ function painted(
   const tx = new T.CanvasTexture(cv);
   tx.colorSpace = T.SRGBColorSpace;
   tx.wrapS = tx.wrapT = T.RepeatWrapping;
-  tx.anisotropy = 4;
+  tx.anisotropy = 8;
   return tx;
 }
 export function panorama(scene: T.Scene) {
@@ -56,8 +56,9 @@ function surface(kind: number) {
       [
         ["#e6a970", "#39a8b5", "#42466e"],
         ["#c9835d", "#267baf", "#473c6e"],
-        ["#372a66", "#0e2a5e", "#170b38"], // neon asphalt / glow water / tunnel
+        ["#15142b", "#08173b", "#0d0926"], // neon asphalt / glow water / tunnel
         ["#e8f2fa", "#7fc4e8", "#5e7ea6"], // snow / ice / tunnel
+        ["#364066", "#163566", "#1a1436"], // fuji malam: jembatan malam / danau bulan / lorong torii
       ][course] ?? ["#e6a970", "#39a8b5", "#42466e"]
     )[kind];
     c.fillRect(0, 0, 1024, 1024);
@@ -89,7 +90,14 @@ function surface(kind: number) {
                 x + ox - w,
                 v,
               );
-              c.fillStyle = l ? "#acfff81f" : "#effffc57";
+              c.fillStyle =
+                course === 2
+                  ? l
+                    ? "#00e5ff2e"
+                    : "#8af6ff5c"
+                  : l
+                    ? "#acfff81f"
+                    : "#effffc57";
               c.fill();
             }
           }
@@ -99,12 +107,86 @@ function surface(kind: number) {
         const x = rand() * 1024,
           y = rand() * 1024,
           l = rand() * 200;
-        c.fillStyle = j % 3 ? "#067d981c" : "#cbffef34";
+        c.fillStyle =
+          course === 2
+            ? j % 4 === 0
+              ? "#ff2fd624"
+              : j % 3
+                ? "#00b8e624"
+                : "#7ef6ff3d"
+            : j % 3
+              ? "#067d981c"
+              : "#cbffef34";
         c.beginPath();
         c.moveTo(x, y);
         c.lineTo(x + 2 + rand() * 5, y - l * 0.34);
         c.lineTo(x + rand() * 6, y - l);
         c.fill();
+      }
+    } else if (course === 2) {
+      // Aspal gelap malam kota neon (tanpa serat kayu siang) + marka jalur neon cyan/magenta
+      for (let j = 0; j < 8; j++) {
+        const x = j * 128;
+        c.fillStyle = j % 2 ? "#1c1a38" : "#131229";
+        c.fillRect(x, 0, 128, 1024);
+        c.fillStyle = "#08081888";
+        c.fillRect(x, 0, 2, 1024);
+        for (let k = 0; k < 4; k++) {
+          const y = k * 256 + (j % 2) * 128;
+          c.fillStyle = "#08081866";
+          c.fillRect(x, y, 128, 2);
+          c.fillStyle = "#2b2a5c33";
+          c.fillRect(x, y + 2, 128, 1.2);
+        }
+      }
+      // Tekstur butiran aspal halus & kilau basah malam
+      for (let j = 0; j < 2600; j++) {
+        c.fillStyle =
+          j % 17 === 0
+            ? "#00e5ff14"
+            : j % 19 === 0
+              ? "#ff2fd612"
+              : j % 2
+                ? "#05051226"
+                : "#8fa8ff0f";
+        c.fillRect(
+          rand() * 1024,
+          rand() * 1024,
+          1 + rand() * 2.2,
+          2 + rand() * 22,
+        );
+      }
+      if (!kind) {
+        // Garis marka jalur putus-putus neon cyan & garis tengah halus magenta
+        c.fillStyle = "#ff2fd622";
+        c.fillRect(505, 0, 14, 1024);
+        c.fillStyle = "#ff2fd688";
+        c.fillRect(510, 0, 4, 1024);
+        for (const j of [231, 418, 606, 793]) {
+          for (let i = 0; i < 2; i++) {
+            c.fillStyle = "#00e5ff38";
+            c.fillRect(j - 8, 512 * i, 16, 178);
+            c.fillStyle = "#00e5ff";
+            c.fillRect(j - 3.5, 512 * i + 4, 7, 170);
+            c.fillStyle = "#d9fcff";
+            c.fillRect(j - 1.5, 512 * i + 6, 3, 166);
+          }
+        }
+      } else {
+        // Lantai terowongan Neon Night: pendar cyan & magenta
+        for (let i = 0; i < 3; i++) {
+          const g = c.createLinearGradient(0, i * 512 - 160, 0, i * 512 + 160);
+          const neonGlow = i % 2 ? "#00e5ff" : "#ff2fd6";
+          g.addColorStop(0, neonGlow + "00");
+          g.addColorStop(0.5, neonGlow + "47");
+          g.addColorStop(1, neonGlow + "00");
+          c.fillStyle = g;
+          c.fillRect(0, i * 512 - 160, 1024, 320);
+        }
+        for (const j of [260, 512, 764]) {
+          c.fillStyle = j === 512 ? "#ff2fd688" : "#00e5ff77";
+          c.fillRect(j - 2.5, 0, 5, 1024);
+        }
       }
     } else {
       for (let j = 0; j < 8; j++) {
@@ -198,6 +280,53 @@ function surface(kind: number) {
         c.translate(1024, 0);
         c.scale(-1, 1);
       }
+      if (course === 2) {
+        // Tepi lintasan Neon Night: bahu gelap + kerb magenta/cyan + garis tepi neon menyala
+        const edgeGlow = a === 0 ? "#00e5ff" : "#ff2fd6";
+        const edgeAlt = a === 0 ? "#ff2fd6" : "#00e5ff";
+        const g = c.createLinearGradient(0, 0, 150, 0);
+        g.addColorStop(0, "#050618e0");
+        g.addColorStop(0.45, edgeGlow + "24");
+        g.addColorStop(1, "#05061800");
+        c.fillStyle = g;
+        c.fillRect(0, 0, 150, 1024);
+        c.fillStyle = "#090a1f";
+        c.fillRect(0, 0, 62, 1024);
+        c.fillStyle = "#141336";
+        c.fillRect(3, 0, 50, 1024);
+        // Garis tepi utama neon cyan (kiri) / magenta (kanan) dengan inti putih terang
+        c.fillStyle = edgeGlow + "55";
+        c.fillRect(52, 0, 18, 1024);
+        c.fillStyle = edgeGlow;
+        c.fillRect(55, 0, 10, 1024);
+        c.fillStyle = "#ebfcff";
+        c.fillRect(58.5, 0, 3, 1024);
+        // Aksen garis dalam tipis
+        c.fillStyle = edgeAlt;
+        c.fillRect(32, 0, 2.5, 1024);
+        c.fillStyle = "#ffe052";
+        for (let i = 0; i < 32; i++) {
+          c.beginPath();
+          c.moveTo(42, i * 32 + 5);
+          c.lineTo(47, i * 32 + 16);
+          c.lineTo(42, i * 32 + 27);
+          c.lineTo(37, i * 32 + 16);
+          c.fill();
+        }
+        for (let j = 0; j < 8; j++) {
+          c.fillStyle = j % 2 ? edgeAlt : "#10122e";
+          c.fillRect(4, j * 128, 25, 128);
+          c.fillStyle = "#06071855";
+          c.beginPath();
+          c.moveTo(0, j * 128 + 53);
+          c.lineTo(117, j * 128 + 11);
+          c.lineTo(104, j * 128 + 28);
+          c.lineTo(0, j * 128 + 73);
+          c.fill();
+        }
+        c.restore();
+        continue;
+      }
       const g = c.createLinearGradient(0, 0, 150, 0);
       g.addColorStop(0, "#231532b8");
       g.addColorStop(1, "#22143400");
@@ -271,6 +400,7 @@ export function road(scene: T.Scene, point: Sample) {
     if (map === water)
       mat.onBeforeCompile = (shader) => {
         shader.uniforms.uTime = uniforms.time;
+        const mapCourse = course;
         shader.fragmentShader =
           "uniform float uTime;\n" +
           shader.fragmentShader.replace(
@@ -284,8 +414,41 @@ export function road(scene: T.Scene, point: Sample) {
    vec3 surf=texture2D(map,st).rgb;
    if (edge < 1.) surf = mix(texture2D(map,vMapUv).rgb,surf,edge);
    float shimmer=sin(st.x*30.+st.y*120.+t*4.)+cos(st.x*28.-st.y*98.+t*1.7);
-   surf+=edge*(.28*smoothstep(1.78,2.,shimmer)+.022*shimmer);
+   surf+=edge*(${mapCourse === 0 ? ".38" : mapCourse === 3 ? ".34" : ".28"}*smoothstep(${mapCourse === 0 ? "1.66" : "1.76"},2.,shimmer)+.026*shimmer);
+   ${
+     mapCourse === 4
+       ? `float moonBand=exp(-pow((vMapUv.x-.5)*5.6,2.));
+          float moonRip=smoothstep(.15,.95,sin(st.y*95.-t*5.5)*cos(st.x*18.+t*2.1));
+          surf+=edge*moonBand*vec3(.55,.52,.38)*(.32+.48*moonRip);`
+       : mapCourse === 2
+         ? `float neonRef=smoothstep(.55,1.,sin(st.y*48.-t*4.2+st.x*9.));
+            surf+=edge*mix(vec3(0.,.38,.48),vec3(.45,.08,.38),step(.5,st.x))*neonRef*.26;`
+         : mapCourse === 3
+           ? `float frost=smoothstep(1.68,2.,sin(st.x*70.+st.y*140.-t*2.2)+cos(st.x*64.-st.y*110.+t*2.8));
+              surf+=edge*vec3(.32,.42,.5)*frost;`
+           : ""
+   }
    diffuseColor.rgb*=surf;
+   `,
+          );
+      };
+    else if (course === 2 && map === wood)
+      // Jalan basah Neon Night: pantulan cahaya neon cyan/magenta/emas halus di aspal malam
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.uTime = uniforms.time;
+        shader.fragmentShader =
+          "uniform float uTime;\n" +
+          shader.fragmentShader.replace(
+            "#include <map_fragment>",
+            `
+   vec3 baseCol=texture2D(map,vMapUv).rgb;
+   float roadMask=smoothstep(.07,.14,min(vMapUv.x,1.-vMapUv.x));
+   float puddle=smoothstep(.25,.92,sin(vMapUv.y*18.+sin(vMapUv.x*11.))*cos(vMapUv.x*15.-vMapUv.y*7.));
+   float gleam=smoothstep(.52,.98,sin(vMapUv.y*52.-uTime*4.6+vMapUv.x*8.));
+   vec3 refCol=mix(vec3(0.,.72,.92),vec3(.92,.18,.76),smoothstep(.25,.75,vMapUv.x));
+   float centerGold=exp(-pow((vMapUv.x-.5)*9.,2.))*smoothstep(.5,.98,cos(vMapUv.y*36.-uTime*3.4));
+   baseCol+=roadMask*puddle*(refCol*(.14+.22*gleam)+vec3(.85,.7,.2)*centerGold*.18);
+   diffuseColor.rgb*=baseCol;
    `,
           );
       };
@@ -319,7 +482,9 @@ export function tunnelSkin(scene: T.Scene, point: Sample) {
       ? ["#ff2fd6", "#3d1470", "#0a0625", "#12002e", "#0077ff", "#00e5ff"]
       : course === 3
         ? ["#bfe6ff", "#5e7ea6", "#2c4a6e", "#1d3550", "#7fc4e8", "#ffffff"]
-        : ["#fa432c", "#61263d", "#252749", "#191f3e", "#552441", "#e62a31"]
+        : course === 4
+          ? ["#f6372b", "#4c1a2e", "#111a3d", "#0a112a", "#8a222c", "#ff9e38"]
+          : ["#fa432c", "#61263d", "#252749", "#191f3e", "#552441", "#e62a31"]
     ).forEach(
       (col, j) => g.addColorStop(j / 5, col),
     );
@@ -332,15 +497,18 @@ export function tunnelSkin(scene: T.Scene, point: Sample) {
       c.fillRect(j * 64 + 3, 0, 1, 512);
     }
     for (const j of [10, 497]) {
-      c.fillStyle = "#ff5441";
+      c.fillStyle =
+        course === 2 ? (j === 10 ? "#00e5ff" : "#ff2fd6") : "#ff5441";
       c.fillRect(0, j, 512, 6);
     }
     for (let i = 0; i < 2; i++) {
-      c.fillStyle = "#171933";
+      c.fillStyle = course === 2 ? "#090a22" : "#171933";
       c.fillRect(128 + i * 256 - 18, 38, 36, 128);
-      c.fillStyle = "#fb8056";
+      c.fillStyle =
+        course === 2 ? (i === 0 ? "#00e5ff" : "#ff2fd6") : "#fb8056";
       c.fillRect(128 + i * 256 - 12, 44, 24, 116);
-      c.fillStyle = "#fff4c3";
+      c.fillStyle =
+        course === 2 ? (i === 0 ? "#dffcff" : "#ffdbf8") : "#fff4c3";
       c.fillRect(128 + i * 256 - 9, 46, 18, 112);
     }
   });
@@ -349,28 +517,38 @@ export function tunnelSkin(scene: T.Scene, point: Sample) {
   );
 }
 export function banner() {
+  const neon = course === 2;
   const map = painted(1024, 192, (c) => {
-    c.fillStyle = "#1b1b38";
+    c.fillStyle = neon ? "#0a0c26" : "#1b1b38";
     c.fillRect(0, 0, 1024, 192);
-    c.strokeStyle = "#ffb437";
+    c.strokeStyle = neon ? "#00e5ff" : "#ffb437";
     c.lineWidth = 7;
     c.strokeRect(10, 10, 1004, 172);
-    c.fillStyle = "#fff4d8";
+    if (neon) {
+      c.strokeStyle = "#ff2fd6";
+      c.lineWidth = 3;
+      c.strokeRect(21, 21, 982, 150);
+    }
     c.textAlign = "center";
     c.font = '142px "Racing Sans One",sans-serif';
+    if (neon) {
+      c.fillStyle = "#ff2fd6";
+      c.fillText("SORA RUSH", 516, 148, 714);
+    }
+    c.fillStyle = neon ? "#e8fcff" : "#fff4d8";
     c.fillText("SORA RUSH", 512, 144, 714);
     for (const x of [91, 933]) {
       for (let i = 0; i < 5; i++) {
         c.save();
         c.translate(x, 96);
         c.rotate((Math.PI * 2 * i) / 5);
-        c.fillStyle = "#ff4140";
+        c.fillStyle = neon ? (i % 2 ? "#ff2fd6" : "#00e5ff") : "#ff4140";
         c.beginPath();
         c.ellipse(0, -29, 18, 22, 0, 0, 7);
         c.fill();
         c.restore();
       }
-      c.fillStyle = "#ffce55";
+      c.fillStyle = neon ? "#ffe052" : "#ffce55";
       c.beginPath();
       c.arc(x, 96, 11, 0, 7);
       c.fill();
@@ -439,12 +617,19 @@ export function koi(
     };
     return mat;
   };
+  const neonKoi = course === 2;
   const time = { value: 0 },
-    colors = [
-      material("#f54734", "#c42530"),
-      material("#157391", "#223663"),
-      material("#f5a831", "#de4c18"),
-    ];
+    colors = neonKoi
+      ? [
+          material("#ff2fd6", "#6a1088"),
+          material("#00c4e8", "#0c3b6e"),
+          material("#ffd23e", "#9e4800"),
+        ]
+      : [
+          material("#f54734", "#c42530"),
+          material("#157391", "#223663"),
+          material("#f5a831", "#de4c18"),
+        ];
   const pos: number[] = [],
     uv: number[] = [],
     tri: number[] = [];
@@ -469,9 +654,9 @@ export function koi(
   geo.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
   geo.setIndex(tri);
   const pole = new T.CylinderGeometry(0.065, 0.11, 11, 7),
-    ink = new T.MeshBasicMaterial({ color: 0x151932 });
+    ink = new T.MeshBasicMaterial({ color: neonKoi ? 0x0a0d26 : 0x151932 });
   const ball = new T.IcosahedronGeometry(0.2, 1),
-    gold = new T.MeshBasicMaterial({ color: 0xffbc42 });
+    gold = new T.MeshBasicMaterial({ color: neonKoi ? 0x00e5ff : 0xffbc42 });
   const groups: T.Group[] = [];
   for (let s = data.water[0] + 44; s < data.water[1]; s += 96) {
     const side = groups.length % 2 ? -1 : 1;

@@ -1,8 +1,18 @@
-import { gardens, shadowMap } from "./garden";
+import { gardens, shadowMap, roundShadowMap } from "./garden";
 import { createHazards } from "./hazardArt";
-import { makeRider, animateRider, flapPhase, type Skin } from "./characters";
+import { createBossArt, boss } from "./boss";
+import {
+  makeRider,
+  animateRider,
+  flapPhase,
+  isGroundedVehicle,
+  setCharacterMaxAnisotropy,
+  type Skin,
+} from "./characters";
 import { panorama, road, tunnelSkin, banner, koi } from "./trackArt";
 import { effects } from "./effects";
+import { createSocialWorld } from "./social";
+import type { LeaderboardEntry } from "./leaderboard";
 import * as T from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { track as data, course } from "./courses";
@@ -13,10 +23,12 @@ const renderer = new T.WebGLRenderer({
   antialias: true,
   powerPreference: "high-performance",
 });
+const maxAniso = renderer.capabilities.getMaxAnisotropy();
+setCharacterMaxAnisotropy(maxAniso);
 const cam = new T.PerspectiveCamera(62, 1, 0.08, 650);
-export const qualities = ["HEMAT", "HD", "ULTRA"] as const;
+export const qualities = ["AUTO", "HEMAT", "HD", "ULTRA"] as const;
 export type Quality = (typeof qualities)[number];
-export let quality: Quality = "HD";
+export let quality: Quality = "AUTO";
 export let pilot = 0;
 try {
   if (qualities.includes(localStorage.soraQuality as Quality))
@@ -24,9 +36,133 @@ try {
   const id = Number(localStorage.soraPilot);
   if (Number.isInteger(id) && id >= 0 && id < 6) pilot = id;
 } catch {}
-// Mabar: explicit pilot per slot (remote humans + leftover AI). null = default.
-export const slotPilots: (number | null)[] = [null, null, null, null, null, null];
-export const slotSkins: (Skin | null)[] = [null, null, null, null, null, null];
+
+// Detect device tier & software rasterizer once; adapt smoothly at runtime in AUTO mode.
+const glCtx = renderer.getContext();
+let glRendererName = "";
+try {
+  const dbg = glCtx.getExtension("WEBGL_debug_renderer_info");
+  if (dbg) glRendererName = String(glCtx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "");
+} catch {}
+const isSoftwareRenderer = /swiftshader|llvmpipe|software|basic render/i.test(glRendererName);
+
+function detectAutoBaseTier(): number {
+  const w = innerWidth || 1280,
+    h = innerHeight || 720;
+  const mobile = matchMedia("(pointer:coarse)").matches || w < 950;
+  const cores = navigator.hardwareConcurrency || 4;
+  const mem = (navigator as unknown as { deviceMemory?: number }).deviceMemory || 4;
+  const dpr = Math.min(devicePixelRatio || 1, 3);
+  const effW = Math.max(w, h) * Math.min(dpr, 2);
+  if (!mobile) {
+    if (effW >= 2560 && cores >= 4) return 3; // 4K / UHD Brutal
+    if (cores >= 4) return 2; // PC Brutal ULTRA
+    return 1; // Low-spec PC HD
+  }
+  if ((cores <= 4 && mem <= 2) || Math.min(w, h) < 350) return 0; // Weak phone HEMAT
+  return 1; // Standard/modern phone HD (smooth)
+}
+
+let autoBaseTier = detectAutoBaseTier();
+let autoTierDelta = 0;
+let autoResScale = 1;
+let emaDt = 1 / 60;
+let perfWindow = 0;
+let lowFpsStreak = 0;
+let highFpsStreak = 0;
+let lastActiveParticles = 0;
+
+export function effectiveTier(): number {
+  if (quality === "HEMAT") return 0;
+  if (quality === "HD") return 1;
+  if (quality === "ULTRA") {
+    const effW = Math.max(innerWidth, innerHeight) * Math.min(devicePixelRatio || 1, 2);
+    return effW >= 2560 ? 3 : 2;
+  }
+  return Math.max(0, Math.min(3, autoBaseTier + autoTierDelta));
+}
+
+export function effectiveTierLabel(): string {
+  const t = effectiveTier();
+  return t >= 3 ? "4K ULTRA" : t === 2 ? "ULTRA" : t === 1 ? "HD" : "HEMAT";
+}
+
+export function reportFrameTime(dt: number) {
+  if (dt <= 0.002 || dt >= 0.22) return;
+  emaDt = emaDt * 0.92 + dt * 0.08;
+  if (quality !== "AUTO" || isSoftwareRenderer) return;
+  perfWindow += dt;
+  if (perfWindow < 2.5) return;
+  perfWindow = 0;
+  const fps = 1 / Math.max(0.005, emaDt);
+  let changed = false;
+  if (fps < 36) {
+    lowFpsStreak++;
+    highFpsStreak = 0;
+    if (lowFpsStreak >= 2) {
+      lowFpsStreak = 0;
+      if (autoResScale > 0.86) {
+        autoResScale = 0.85;
+        changed = true;
+      } else if (autoBaseTier + autoTierDelta > 0) {
+        autoTierDelta--;
+        changed = true;
+      } else if (autoResScale > 0.74) {
+        autoResScale = 0.72;
+        changed = true;
+      }
+    }
+  } else if (fps > 52) {
+    highFpsStreak++;
+    lowFpsStreak = 0;
+    if (highFpsStreak >= 3) {
+      highFpsStreak = 0;
+      if (autoTierDelta < 0) {
+        autoTierDelta++;
+        changed = true;
+      } else if (autoResScale < 0.99) {
+        autoResScale = autoResScale < 0.8 ? 0.85 : 1;
+        changed = true;
+      }
+    }
+  } else {
+    lowFpsStreak = Math.max(0, lowFpsStreak - 1);
+    highFpsStreak = Math.max(0, highFpsStreak - 1);
+  }
+  if (changed) {
+    resize();
+    active?.swap();
+  }
+}
+
+export function getRenderStats() {
+  const c = renderer.domElement;
+  return {
+    quality,
+    effectiveTier: effectiveTier(),
+    tierLabel: effectiveTierLabel(),
+    width: c.width,
+    height: c.height,
+    viewportWidth: innerWidth,
+    viewportHeight: innerHeight,
+    dpr: devicePixelRatio || 1,
+    effectiveScale: +(c.width / Math.max(1, innerWidth)).toFixed(2),
+    is4K: c.width >= 3840 && c.height >= 2160,
+    autoResScale,
+    fps: Math.round(1 / Math.max(0.005, emaDt)),
+    isSoftwareRenderer,
+    glRenderer: glRendererName,
+    drawCalls: renderer.info.render.calls,
+    triangles: renderer.info.render.triangles,
+    particles: lastActiveParticles,
+    maxAnisotropy: maxAniso,
+    detailLod: effectiveTier() >= 2 ? 2 : effectiveTier() === 1 ? 1 : 0,
+  };
+}
+(window as unknown as Record<string, unknown>).__soraPerf = getRenderStats;
+// Mabar: explicit pilot per slot (remote humans + leftover AI). Up to 8 racers.
+export const slotPilots: (number | null)[] = Array(8).fill(null);
+export const slotSkins: (Skin | null)[] = Array(8).fill(null);
 export const mySkin: Skin = { char: 0, veh: 0 };
 try {
   const c = Number(localStorage.soraSkinChar), v = Number(localStorage.soraSkinVeh);
@@ -42,8 +178,10 @@ export function setMySkin(char: number, veh: number) {
   active?.forceSwap();
 }
 export function pilotFor(slot: number) {
-  if (slotPilots[slot] !== null) return slotPilots[slot]!;
-  return slot === 0 ? pilot : slot === pilot ? 0 : slot;
+  if (slotPilots[slot] !== null && slotPilots[slot] !== undefined)
+    return slotPilots[slot]! % 6;
+  const s = slot % 6;
+  return slot === 0 ? pilot : s === pilot ? 0 : s;
 }
 export function refreshLineup() {
   active?.forceSwap();
@@ -71,6 +209,11 @@ export function choosePilot(index: number) {
 }
 export function changeQuality(selected: Quality) {
   quality = selected;
+  if (selected === "AUTO") {
+    autoBaseTier = detectAutoBaseTier();
+    autoTierDelta = 0;
+    autoResScale = 1;
+  }
   active?.swap();
   try {
     localStorage.soraQuality = quality;
@@ -79,28 +222,58 @@ export function changeQuality(selected: Quality) {
 export function dimensions(mode: Quality) {
   const w = innerWidth,
     h = innerHeight,
-    mobile = matchMedia("(pointer:coarse)").matches;
+    mobile = matchMedia("(pointer:coarse)").matches || w < 950;
   const short = Math.min(w, h);
+  const dpr = devicePixelRatio || 1;
+  if (mode === "AUTO") {
+    const autoTier = detectAutoBaseTier() + autoTierDelta;
+    if (mobile) {
+      if (autoTier <= 0) {
+        const ratio = Math.min(1, Math.sqrt(921600 / (w * h)));
+        return [Math.round(w * ratio), Math.round(h * ratio)];
+      }
+      const baseM = Math.max(720 / short, Math.min(dpr, 2)) * autoResScale;
+      const ratio = Math.min(
+        baseM,
+        Math.sqrt(2073600 / (w * h)),
+        renderer.capabilities.maxTextureSize / Math.max(w, h),
+      );
+      return [Math.round(w * ratio), Math.round(h * ratio)];
+    }
+    // Desktop / 4K: tajam native penuh hingga 3840x2160 (dan supersample 1080p di layar 720p)
+    const targetLong = Math.max(w, h) * Math.min(dpr, 2);
+    const baseD =
+      targetLong >= 2560
+        ? Math.min(dpr, 2) * autoResScale
+        : Math.max(1080 / short, Math.min(dpr, 2)) * autoResScale;
+    const maxPx = 9437184; // mencakup penuh 3840x2160 (8,294,400 px)
+    const ratio = Math.min(
+      baseD,
+      Math.sqrt(maxPx / (w * h)),
+      renderer.capabilities.maxTextureSize / Math.max(w, h),
+    );
+    return [Math.round(w * ratio), Math.round(h * ratio)];
+  }
   const base =
     mode === "HEMAT"
-      ? Math.max((mobile ? 540 : 720) / short, Math.min(devicePixelRatio, 1.5), 1.15)
+      ? mobile
+        ? 1
+        : Math.min(1, 540 / short)
       : mode === "HD"
         ? Math.max(
-            (mobile ? 900 : 1080) / short,
-            Math.min(devicePixelRatio, mobile ? 2 : 2),
-            1.3,
+            (mobile ? 720 : 1080) / short,
+            Math.min(dpr, mobile ? 2.25 : 2),
           )
         : Math.max(
             (mobile ? 1080 : 1440) / short,
-            Math.min(devicePixelRatio, 3),
-            1.5,
+            Math.min(dpr, 3),
           );
   const maxPixels =
     mode === "HEMAT"
-      ? 1440000
+      ? 921600
       : mode === "HD"
         ? mobile
-          ? 3686400
+          ? 2764800
           : 4608000
         : 9437184;
   const ratio = Math.min(
@@ -111,6 +284,7 @@ export function dimensions(mode: Quality) {
   return [Math.round(w * ratio), Math.round(h * ratio)];
 }
 export function resize() {
+  if (quality === "AUTO") autoBaseTier = detectAutoBaseTier();
   const [width, height] = dimensions(quality);
   const canvas = renderer.domElement;
   if (canvas.width !== width || canvas.height !== height)
@@ -122,6 +296,64 @@ resize();
 // Each circuit is built on demand, then reused on subsequent visits.
 const stages = new Map<number, ReturnType<typeof stage>>();
 let active: ReturnType<typeof stage>;
+let sharedBird: T.Group | null = null;
+let sharedGate: T.Group | null = null;
+let sharedTree: T.Group | null = null;
+let sharedCraneShade: T.CanvasTexture | null = null;
+let sharedRoundShade: T.CanvasTexture | null = null;
+let socialWorld: ReturnType<typeof createSocialWorld> | null = null;
+let pendingRankEntries: LeaderboardEntry[] | null = null;
+
+function ensureSocialWorld() {
+  if (!socialWorld && sharedBird && sharedGate && sharedTree) {
+    if (!sharedCraneShade) sharedCraneShade = shadowMap();
+    if (!sharedRoundShade) sharedRoundShade = roundShadowMap();
+    socialWorld = createSocialWorld(
+      sharedBird,
+      sharedGate,
+      sharedTree,
+      sharedRoundShade,
+      sharedCraneShade,
+    );
+    if (pendingRankEntries) {
+      socialWorld.paintRankBoard(pendingRankEntries);
+      pendingRankEntries = null;
+    }
+  }
+  return socialWorld;
+}
+
+export function resetSocialCamera() {
+  ensureSocialWorld()?.resetCamera();
+}
+
+export function updateSocialRankBoard(entries: LeaderboardEntry[]) {
+  if (socialWorld) socialWorld.paintRankBoard(entries);
+  else pendingRankEntries = entries;
+}
+
+export function socialScreenPos(x: number, y: number, z: number) {
+  const sw = ensureSocialWorld();
+  return sw ? sw.project(cam, x, y, z) : null;
+}
+
+export function captureSocialPhoto(petalsCanvas: HTMLCanvasElement, t: number): string | null {
+  const sw = ensureSocialWorld();
+  if (!sw) return null;
+  const tier = effectiveTier();
+  lastActiveParticles = sw.draw(renderer, cam, t, 0, pilot, mySkin, tier) || 0;
+  const w = renderer.domElement.width;
+  const h = renderer.domElement.height;
+  const out = document.createElement("canvas");
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(renderer.domElement, 0, 0, w, h);
+  ctx.drawImage(petalsCanvas, 0, 0, w, h);
+  return out.toDataURL("image/png");
+}
+
 export async function setup() {
   let next = stages.get(course);
   if (!next) {
@@ -133,7 +365,17 @@ export async function setup() {
   active.swap();
 }
 export const point = (s: number, x = 0, y = 0) => active.point(s, x, y);
-export const draw = (t: number, dt: number) => active.draw(t, dt);
+export function draw(t: number, dt: number) {
+  if (R.state === "social") {
+    const sw = ensureSocialWorld();
+    if (sw) {
+      const tier = effectiveTier();
+      lastActiveParticles = sw.draw(renderer, cam, t, dt, pilot, mySkin, tier) || 0;
+    }
+    return;
+  }
+  active.draw(t, dt);
+}
 export const wingAngle = () => active.wingAngle();
 function stage() {
   const [waterStart, waterEnd] = data.water,
@@ -165,13 +407,14 @@ function stage() {
   const theme = [
     { fog: 0xffdebc, sky: 0xfff8ec, ground: 0xa691b8, sun: 0xffedd8 },
     { fog: 0xf9a080, sky: 0xffdece, ground: 0x7d74bb, sun: 0xffbd83 },
-    { fog: 0x1a1440, sky: 0x8f7bff, ground: 0x140f33, sun: 0xff7ae0 },
+    { fog: 0x0d0d2e, sky: 0x7c96ff, ground: 0x100d2e, sun: 0xcab8ff },
     { fog: 0xdcefff, sky: 0xffffff, ground: 0x9fc4e0, sun: 0xfff2d8 },
+    { fog: 0x0f1d42, sky: 0x9bc4f7, ground: 0x14224a, sun: 0xdceeff },
   ][course] ?? { fog: 0xffdebc, sky: 0xfff8ec, ground: 0xa691b8, sun: 0xffedd8 };
-  scene.fog = new T.FogExp2(theme.fog, course === 2 ? 0.0042 : 0.0055);
+  scene.fog = new T.FogExp2(theme.fog, course === 2 || course === 4 ? 0.004 : 0.0055);
   for (const s of [scene, title]) {
-    s.add(new T.HemisphereLight(theme.sky, theme.ground, course === 2 ? 1.35 : 1.77));
-    const sun = new T.DirectionalLight(theme.sun, course === 2 ? 1.5 : 2.01);
+    s.add(new T.HemisphereLight(theme.sky, theme.ground, course === 2 || course === 4 ? 1.4 : 1.77));
+    const sun = new T.DirectionalLight(theme.sun, course === 2 || course === 4 ? 1.55 : 2.01);
     sun.position.set(-5, 9, -4);
     s.add(sun);
   }
@@ -223,6 +466,7 @@ function stage() {
   }
   const gardenArt = gardens(scene);
   const drawHazards = createHazards(scene, put);
+  const drawBoss = createBossArt(scene, put);
   const chunks: T.Group[] = [],
     islands: T.Group[] = [];
   // Shade instanced scenery at vertices. No per-pixel lights or normal maps.
@@ -283,10 +527,10 @@ function stage() {
   const ripples = new T.InstancedMesh(
     new T.RingGeometry(0.8, 1, 16),
     new T.MeshBasicMaterial({
-      color: 0xc2ffff,
+      color: course === 2 ? 0x54f2ff : 0xc2ffff,
       side: T.DoubleSide,
       transparent: true,
-      opacity: 0.6,
+      opacity: course === 2 ? 0.72 : 0.6,
     }),
     36,
   );
@@ -307,7 +551,7 @@ function stage() {
   coinMesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
   scene.add(coinMesh);
   const rocketMeshes: T.Group[] = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < R.MAX_RACERS; i++) {
     const g = new T.Group();
     const body = new T.Mesh(
       new T.CylinderGeometry(0.22, 0.26, 1.15, 10).rotateX(Math.PI / 2),
@@ -328,48 +572,96 @@ function stage() {
     scene.add(g);
     rocketMeshes.push(g);
   }
-  let reduced = false;
+  let reduced = false,
+    currentLod = -1;
   let hero: T.Group,
     birdTemplate: T.Group,
-    currentPilot = -1;
+    currentPilot = -1,
+    currentSkinKey = "";
+  let craneShadeTex: T.CanvasTexture, roundShadeTex: T.CanvasTexture;
+  const riderVehs = Array(R.MAX_RACERS).fill(0);
   const lineup = new Map<string, T.Group>();
   function cached(
+    slot: number,
     index: number,
     role: "menu" | "player" | "rival",
     skin: Skin = { char: -1, veh: -1 },
+    tier = 2,
   ) {
-    const key = role + index + ":" + skin.char + "," + skin.veh;
+    const lod = tier >= 2 ? 2 : tier === 1 ? 1 : 0;
+    // Sertakan slot untuk rival agar dua pemain mabar dengan skin sama tidak berbagi 1 Group!
+    const key =
+      role +
+      (role === "rival" ? slot + ":" : "") +
+      index +
+      ":" +
+      skin.char +
+      "," +
+      skin.veh +
+      ":L" +
+      lod;
     if (!lineup.has(key))
       lineup.set(
         key,
-        makeRider(birdTemplate, index, role === "menu", role !== "rival", skin),
+        makeRider(birdTemplate, index, role === "menu", role !== "rival", skin, tier),
       );
     return lineup.get(key)!;
   }
   function swap() {
     if (!birdTemplate) return;
-    if (currentPilot === pilot && reduced === (quality === "HEMAT")) return;
-    reduced = quality === "HEMAT";
+    const skinKey = mySkin.char + "," + mySkin.veh;
+    const tier = effectiveTier();
+    const nextReduced = tier === 0;
+    const nextLod = tier >= 2 ? 2 : tier === 1 ? 1 : 0;
+    if (
+      currentPilot === pilot &&
+      reduced === nextReduced &&
+      currentLod === nextLod &&
+      currentSkinKey === skinKey
+    )
+      return;
+    reduced = nextReduced;
+    currentLod = nextLod;
+    currentSkinKey = skinKey;
     for (const lamps of rails) lamps.geometry = reduced ? lampSimple : lampHD;
     if (hero) title.remove(hero);
     for (const old of riders) scene.remove(old);
     currentPilot = pilot;
-    hero = cached(pilot, "menu", mySkin);
+    hero = cached(0, pilot, "menu", mySkin, tier);
     title.add(hero);
-    for (const a of R.racers) {
+    const aiVehs = [14, 15, 9, 16, 17, 13, 8];
+    for (let i = 0; i < R.MAX_RACERS; i++) {
+      const sk =
+        i === 0
+          ? mySkin
+          : (slotSkins[i] ?? { char: -1, veh: aiVehs[i - 1] ?? -1 });
+      riderVehs[i] = sk.veh;
       const m = cached(
-        pilotFor(a.i),
-        a.i === 0 && !reduced ? "player" : "rival",
-        a.i === 0 ? mySkin : (slotSkins[a.i] ?? { char: -1, veh: [14, 15, 9, 16, 17][a.i - 1] ?? -1 }),
+        i,
+        pilotFor(i),
+        i === 0 && !reduced ? "player" : "rival",
+        sk,
+        tier,
       );
-      riders[a.i] = m;
+      riders[i] = m;
+      m.visible = i < R.racers.length;
       scene.add(m);
+      if (shadows[i] && craneShadeTex && roundShadeTex) {
+        const mat = shadows[i].material as T.MeshBasicMaterial;
+        mat.map = sk.veh >= 8 ? roundShadeTex : craneShadeTex;
+        mat.needsUpdate = true;
+      }
     }
   }
   async function build() {
     const [bird, gate, tree, bridge, gift, pad] = await Promise.all(
       ["ReyCrane", "Torii", "Sakura", "Bridge8m", "Gift", "Boost"].map(model),
     );
+    if (!sharedBird) {
+      sharedBird = bird.clone();
+      sharedGate = gate.clone();
+      sharedTree = tree.clone();
+    }
     bridge.remove(bridge.getObjectByName("Deck")!);
     paintSky = panorama(scene);
     paintWater = road(scene, point);
@@ -384,23 +676,79 @@ function stage() {
     gate.scale.x = 1.36;
     pad.scale.x = 1.25;
 
+    const isNeon = course === 2;
+    const glowMat = new T.MeshBasicMaterial({ side: T.DoubleSide });
+    const glowGroup = new T.Group();
+    function glowMesh(
+      g: T.BufferGeometry,
+      col: number,
+      parent: T.Object3D,
+      x: number,
+      y: number,
+      z: number,
+      a = 1,
+      b = 1,
+      d = 1,
+    ) {
+      const m = new T.Mesh(
+        g,
+        new T.MeshBasicMaterial({ color: col, side: T.DoubleSide }),
+      );
+      parent.add(m);
+      m.position.set(x, y, z);
+      m.scale.set(a, b, d);
+      return m;
+    }
+    function batchGlow(group: T.Group) {
+      group.updateMatrixWorld(true);
+      const groups = new Map<T.BufferGeometry, T.Mesh[]>();
+      group.traverse((o) => {
+        if (o instanceof T.Mesh) {
+          const geo = o.geometry;
+          if (!groups.has(geo)) groups.set(geo, []);
+          groups.get(geo)!.push(o);
+        }
+      });
+      group.clear();
+      for (const [geo, list] of groups) {
+        const m = new T.InstancedMesh(geo, glowMat, list.length);
+        list.forEach((o, j) => {
+          m.setMatrixAt(j, o.matrixWorld);
+          m.setColorAt(j, (o.material as T.MeshBasicMaterial).color);
+        });
+        m.computeBoundingSphere();
+        group.add(m);
+      }
+      scene.add(group);
+    }
+
     for (const part of bridge.children)
       if (part instanceof T.Mesh && /Lamp|Gold/.test(part.name)) {
         part.geometry = lampHD;
         part.scale.multiplyScalar(0.53);
       }
+    if (isNeon) {
+      bridge.traverse((part) => {
+        if (!(part instanceof T.Mesh)) return;
+        part.material = part.material.clone();
+        if (/Lamp/.test(part.name)) part.material.color.setHex(0x00e5ff);
+        else if (/Gold/.test(part.name)) part.material.color.setHex(0xffe052);
+        else part.material.color.setHex(0x14173b);
+      });
+    }
     const lantern = bridge.clone();
     for (let m of lantern.children)
       if (m.name.startsWith("Lamp") && m instanceof T.Mesh) {
         m.material = m.material.clone();
-        m.material.color.setHex(0xffefcf);
+        m.material.color.setHex(isNeon ? 0xff2fd6 : 0xffefcf);
       }
     for (const g of [bridge, lantern]) {
+      const capCol = isNeon ? (g === bridge ? 0x00e5ff : 0xff2fd6) : gold;
       for (const post of [...g.children])
         if (post.name.startsWith("Post")) {
           mesh(
             cylinder,
-            ink,
+            isNeon ? 0x0a0d26 : ink,
             g,
             post.position.x,
             1.62,
@@ -411,7 +759,7 @@ function stage() {
           );
           mesh(
             cylinder,
-            gold,
+            capCol,
             g,
             post.position.x,
             1.68,
@@ -426,21 +774,31 @@ function stage() {
     const trees = [tree, tree.clone(), tree.clone()];
     trees.forEach((t, i) =>
       t.traverse((o) => {
-        if (o instanceof T.Mesh && /Crown|Bloom/.test(o.name)) {
+        if (!(o instanceof T.Mesh)) return;
+        if (/Crown|Bloom/.test(o.name)) {
           o.material = o.material.clone();
           o.geometry = leaflet;
           o.scale.multiplyScalar(0.43);
           o.material.color.setHex(
-            [
-              [
-                [0xf56a96, 0xde2a18, 0xff2fd6, 0xeaf6ff][course] ?? 0xf56a96,
-                [0xffa4b8, 0xff7c14, 0x00e5ff, 0xbfe6ff][course] ?? 0xffa4b8,
-                [0xffc7c3, 0xffbd27, 0x7b2ff7, 0xffffff][course] ?? 0xffc7c3,
-              ],
-              [0xd85489, 0xf982aa, 0xffc4c6],
-              [0x146672, 0x228881, 0x58ab88],
-            ][i][o.name == "Crown" ? 2 : Math.round(o.position.y * 5) % 2],
+            isNeon
+              ? [
+                  [0x9c1eb8, 0xff2fd6, 0x4d1480],
+                  [0x2b166e, 0x00e5ff, 0x5c24a8],
+                  [0x0c2147, 0x185282, 0x00c8f0],
+                ][i][o.name == "Crown" ? 2 : Math.round(o.position.y * 5) % 2]
+              : [
+                  [
+                    [0xf56a96, 0xde2a18, 0xff2fd6, 0xeaf6ff, 0x264478][course] ?? 0xf56a96,
+                    [0xffa4b8, 0xff7c14, 0x00e5ff, 0xbfe6ff, 0xcfe8ff][course] ?? 0xffa4b8,
+                    [0xffc7c3, 0xffbd27, 0x7b2ff7, 0xffffff, 0xf2f8ff][course] ?? 0xffc7c3,
+                  ],
+                  [0xd85489, 0xf982aa, 0xffc4c6],
+                  [0x146672, 0x228881, 0x58ab88],
+                ][i][o.name == "Crown" ? 2 : Math.round(o.position.y * 5) % 2],
           );
+        } else if (isNeon) {
+          o.material = o.material.clone();
+          o.material.color.setHex(0x161233);
         }
       }),
     );
@@ -463,13 +821,28 @@ function stage() {
           const x = side * (14 + 2 * Math.cos(s * 0.25));
           const size = 1.2 + Math.sin(s) * 0.27;
           const base = put(
-            mesh(cliff, 0x373956, group, 0, 0, 0, 5, 12, 6),
+            mesh(cliff, isNeon ? 0x0d102b : 0x373956, group, 0, 0, 0, 5, 12, 6),
             s,
             x,
             -6,
           );
           base.rotation.z += 0.13 * side;
-          put(mesh(leaflet, 0x1b5762, group, 0, 0, 0, 5.6, 1, 6.6), s, x, -0.3);
+          put(
+            mesh(
+              leaflet,
+              isNeon ? 0x121942 : 0x1b5762,
+              group,
+              0,
+              0,
+              0,
+              5.6,
+              1,
+              6.6,
+            ),
+            s,
+            x,
+            -0.3,
+          );
           const kind = (s / 8 + 1) % 3;
           const t = put(trees[kind].clone(), s, x, 0.15);
           t.scale.setScalar(size);
@@ -480,7 +853,9 @@ function stage() {
             put(
               mesh(
                 leaflet,
-                [0x234355, 0x206d70, 0x51a188][j % 3],
+                (isNeon
+                  ? [0x141540, 0x2b165e, 0x10305e]
+                  : [0x234355, 0x206d70, 0x51a188])[j % 3],
                 group,
                 0,
                 0,
@@ -495,19 +870,53 @@ function stage() {
             );
         }
         if (!outside) {
-          put(mesh(ring, 0xee382a, group, 0, 0, 0), s).scale.setScalar(1.405);
+          if (isNeon) {
+            put(
+              glowMesh(
+                ring,
+                s % 16 ? 0x00e5ff : 0xff2fd6,
+                glowGroup,
+                0,
+                0,
+                0,
+              ),
+              s,
+            ).scale.setScalar(1.405);
+          } else {
+            put(mesh(ring, 0xee382a, group, 0, 0, 0), s).scale.setScalar(1.405);
+          }
         }
         if (s >= waterStart && s < waterEnd) {
           for (let k = 0; k < 2; k++) {
             let x = side * (1.4 + ((s + k * 76) % 50) * 0.1);
             put(
-              mesh(leaflet, 0x208075, group, 0, 0, 0, 0.68, 0.054, 0.74),
+              mesh(
+                leaflet,
+                isNeon ? 0x0f264a : 0x208075,
+                group,
+                0,
+                0,
+                0,
+                0.68,
+                0.054,
+                0.74,
+              ),
               s + k,
               x,
               0.06,
             );
             put(
-              mesh(leaflet, 0xffcf41, group, 0, 0, 0, 0.14, 0.21, 0.14),
+              mesh(
+                leaflet,
+                isNeon ? 0xffe052 : 0xffcf41,
+                group,
+                0,
+                0,
+                0,
+                0.14,
+                0.21,
+                0.14,
+              ),
               s + k,
               x,
               0.18,
@@ -517,7 +926,13 @@ function stage() {
               put(
                 mesh(
                   leaflet,
-                  petal % 2 ? 0xff92bd : 0xffd5e0,
+                  isNeon
+                    ? petal % 2
+                      ? 0xff2fd6
+                      : 0x00e5ff
+                    : petal % 2
+                      ? 0xff92bd
+                      : 0xffd5e0,
                   group,
                   0,
                   0,
@@ -543,7 +958,7 @@ function stage() {
         ) {
           let sign = Math.sign(tangent(s + 12).dot(tangent(s).cross(up)));
           put(
-            mesh(box, ink, group, 0, 0, 0, 3.8, 1.48, 0.16),
+            mesh(box, isNeon ? 0x090c24 : ink, group, 0, 0, 0, 3.8, 1.48, 0.16),
             s,
             -sign * 8.95,
             2.25,
@@ -551,7 +966,19 @@ function stage() {
           for (let k = -1; k <= 1; k++)
             for (let a of [-1, 1])
               put(
-                mesh(box, gold, group, 0, 0, 0, 0.91, 0.29, 0.12),
+                isNeon
+                  ? glowMesh(
+                      box,
+                      k === 0 ? 0xff2fd6 : 0x00e5ff,
+                      glowGroup,
+                      0,
+                      0,
+                      0,
+                      0.91,
+                      0.29,
+                      0.12,
+                    )
+                  : mesh(box, gold, group, 0, 0, 0, 0.91, 0.29, 0.12),
                 s - 0.14,
                 -sign * 8.95 + k * 1.12,
                 2.25 + a * 0.26,
@@ -572,7 +999,13 @@ function stage() {
           l = 14 + Math.cos(k * 11) * 4;
         mesh(
           cliff,
-          k % 2 ? 0x323d59 : 0x263552,
+          isNeon
+            ? k % 2
+              ? 0x101436
+              : 0x0b0e28
+            : k % 2
+              ? 0x323d59
+              : 0x263552,
           island,
           px,
           -l / 2,
@@ -583,7 +1016,13 @@ function stage() {
         ).rotation.z = -px * 0.026;
         mesh(
           leaflet,
-          k % 2 ? 0x1d6267 : 0x318683,
+          isNeon
+            ? k % 2
+              ? 0x111c45
+              : 0x172659
+            : k % 2
+              ? 0x1d6267
+              : 0x318683,
           island,
           px,
           0,
@@ -600,18 +1039,39 @@ function stage() {
           gardenArt.canopy(t, (k + s) % 3);
         }
       }
-      mesh(cliff, 0x283456, island, 0, -12, 0, 12, 25, 12);
-      mesh(leaflet, 0x417e72, island, 0, 0, 0, 14, 2, 14);
+      mesh(cliff, isNeon ? 0x0b0e28 : 0x283456, island, 0, -12, 0, 12, 25, 12);
+      mesh(
+        leaflet,
+        isNeon ? 0x131d47 : 0x417e72,
+        island,
+        0,
+        0,
+        0,
+        14,
+        2,
+        14,
+      );
       if (s % 240 !== 120) {
         for (let j = 0; j < 5; j++) {
           const w = 10 - j * 1.1,
             y = 4.2 * j + 2.7;
-          mesh(box, 0xb12b28, island, 0, y, 0, w, 3.8, w);
+          const winCol = isNeon
+            ? j % 2 === 0
+              ? 0x00e5ff
+              : 0xffe052
+            : 0xffc077;
+          const roofInk = isNeon ? 0x090c24 : ink;
+          const trimCol = isNeon
+            ? j % 2 === 0
+              ? 0xff2fd6
+              : 0x00e5ff
+            : 0xff713b;
+          mesh(box, isNeon ? 0x141338 : 0xb12b28, island, 0, y, 0, w, 3.8, w);
           for (const sign of [-1, 1]) {
             for (let k = -2; k <= 2; k++) {
               mesh(
                 lampBox,
-                0xffc077,
+                winCol,
                 island,
                 k * w * 0.17,
                 y,
@@ -622,7 +1082,7 @@ function stage() {
               );
               mesh(
                 box,
-                0xffc077,
+                winCol,
                 island,
                 sign * w * 0.505,
                 y,
@@ -635,7 +1095,7 @@ function stage() {
             for (const side of [-1, 1]) {
               mesh(
                 box,
-                ink,
+                roofInk,
                 island,
                 sign * w * 0.501,
                 y,
@@ -646,7 +1106,7 @@ function stage() {
               );
               const corner = mesh(
                 roof,
-                ink,
+                roofInk,
                 island,
                 sign * w * 0.7,
                 y + 1.79,
@@ -659,11 +1119,11 @@ function stage() {
               corner.rotation.z = -sign * 0.65;
             }
           }
-          mesh(box, 0xff713b, island, 0, y + 1.07, 0, w * 1.48, 0.21, w * 1.48);
-          mesh(roof, ink, island, 0, y + 2.46, 0, w * 1.18, 2.57, w * 1.18);
+          mesh(box, trimCol, island, 0, y + 1.07, 0, w * 1.48, 0.21, w * 1.48);
+          mesh(roof, roofInk, island, 0, y + 2.46, 0, w * 1.18, 2.57, w * 1.18);
         }
-        mesh(peak, 0x171933, island, 0, 24, 0, 0.62, 6, 0.62);
-        mesh(ball, gold, island, 0, 26, 0, 0.33, 0.41, 0.33);
+        mesh(peak, isNeon ? 0x0b0e26 : 0x171933, island, 0, 24, 0, 0.62, 6, 0.62);
+        mesh(ball, isNeon ? 0x00e5ff : gold, island, 0, 26, 0, 0.33, 0.41, 0.33);
       }
       const garden = new T.Group();
       garden.add(island);
@@ -675,7 +1135,13 @@ function stage() {
         put(
           mesh(
             box,
-            (j + i) % 2 ? ink : 0xfff3d9,
+            (j + i) % 2
+              ? isNeon
+                ? 0x0b0e26
+                : ink
+              : isNeon
+                ? 0xcdfaff
+                : 0xfff3d9,
             decor,
             0,
             0,
@@ -688,33 +1154,154 @@ function stage() {
           i * 0.5 - 7.75,
           0.034,
         );
+    if (isNeon) {
+      gate.traverse((o) => {
+        if (o instanceof T.Mesh) {
+          o.material = o.material.clone();
+          o.material.color.setHex(0x16143b);
+        }
+      });
+    }
     decor.add(put(gate, 12));
+    if (isNeon) {
+      // Tambahan Neon Night ringan (di-batch jadi InstancedMesh glow):
+      // 1) Gerbang Torii gelap + palang neon glow & lentera neon sepanjang jalur
+      const neonGateSpots = [12, 260, 520, 940, 1460];
+      neonGateSpots.forEach((s, gi) => {
+        if (s > 12) decor.add(put(gate.clone(), s));
+        const topCol = gi % 2 === 0 ? 0x00e5ff : 0xff2fd6;
+        const midCol = gi % 2 === 0 ? 0xff2fd6 : 0x00e5ff;
+        // Palang neon menyala di bagian atas & tengah gerbang Torii
+        put(glowMesh(box, topCol, glowGroup, 0, 0, 0, 16.4, 0.24, 0.42), s, 0, 7.25);
+        put(glowMesh(box, midCol, glowGroup, 0, 0, 0, 14.8, 0.18, 0.34), s, 0, 5.55);
+        for (const side of [-1, 1]) {
+          // Strip vertikal neon di kedua tiang Torii
+          put(glowMesh(box, topCol, glowGroup, 0, 0, 0, 0.18, 5.4, 0.24), s, side * 6.95, 2.9);
+          // Lentera neon gantung di kanan-kiri gerbang (untuk gerbang di sepanjang jalur)
+          if (s > 12) {
+            const lx = side * 5.6;
+            put(mesh(cylinder, 0x0b0e26, decor, 0, 0, 0, 0.04, 0.65, 0.04), s, lx, 5.15);
+            put(glowMesh(cylinder, midCol, glowGroup, 0, 0, 0, 0.3, 0.78, 0.3), s, lx, 4.55);
+            put(glowMesh(cylinder, 0xffe052, glowGroup, 0, 0, 0, 0.33, 0.15, 0.33), s, lx, 4.55);
+          }
+        }
+      });
+      // 2) Ring checkpoint / arch neon menyala di titik boost & lompatan (1 InstancedMesh)
+      const checkpointArch = new T.TorusGeometry(9.25, 0.17, 6, 36, Math.PI);
+      [...data.boost, data.jump].forEach((s, ai) => {
+        if (s >= tunnelStart - 10 && s <= tunnelEnd + 10) return;
+        put(
+          glowMesh(
+            checkpointArch,
+            ai % 2 === 0 ? 0x00e5ff : 0xff2fd6,
+            glowGroup,
+            0,
+            0,
+            0,
+          ),
+          s,
+        );
+      });
+      // 3) Papan neon kota vertikal/kotak di sisi lintasan (flat poster cyber-Japan)
+      for (let s = 120; s < data.length - 80; s += 160) {
+        if (s >= tunnelStart - 30 && s <= tunnelEnd + 30) continue;
+        if (s >= data.jump - 30 && s <= waterStart + 20) continue;
+        const side = (s / 160) % 2 === 0 ? 1 : -1;
+        const bx = side * 15.8;
+        const primary = (s / 160) % 3 === 0 ? 0xffe052 : side > 0 ? 0x00e5ff : 0xff2fd6;
+        const accent = side > 0 ? 0xff2fd6 : 0x00e5ff;
+        // Tiang & badan papan gelap
+        put(mesh(cylinder, 0x0a0d24, decor, 0, 0, 0, 0.32, 9.5, 0.32), s, bx, 4.2);
+        put(mesh(box, 0x0c0f2b, decor, 0, 0, 0, 3.6, 5.4, 0.45), s, bx, 6.8);
+        // Bingkai & garis neon menyala
+        put(glowMesh(box, primary, glowGroup, 0, 0, 0, 3.85, 0.22, 0.55), s, bx, 9.55);
+        put(glowMesh(box, primary, glowGroup, 0, 0, 0, 3.85, 0.22, 0.55), s, bx, 4.05);
+        for (const bar of [-1, 1]) {
+          put(glowMesh(box, accent, glowGroup, 0, 0, 0, 0.2, 5.5, 0.55), s, bx + bar * 1.85, 6.8);
+        }
+        put(glowMesh(box, primary, glowGroup, 0, 0, 0, 2.4, 0.42, 0.54), s, bx, 7.9);
+        put(glowMesh(box, accent, glowGroup, 0, 0, 0, 1.8, 0.36, 0.54), s, bx, 6.6);
+        put(glowMesh(box, 0xffe052, glowGroup, 0, 0, 0, 2.2, 0.32, 0.54), s, bx, 5.3);
+      }
+      batchGlow(glowGroup);
+    }
+    if (course === 4) {
+      // Map Fuji Malam: gerbang Torii merah & deretan lentera hangat sepanjang jalur malam + Gunung Fuji 3D bersalju di tengah lembah!
+      for (let s = 180; s < data.length - 80; s += 200) {
+        if (s >= tunnelStart - 25 && s <= tunnelEnd + 25) continue;
+        decor.add(put(gate.clone(), s));
+        for (const side of [-1, 1]) {
+          const lx = side * 6.4;
+          put(mesh(cylinder, ink, decor, 0, 0, 0, 0.04, 0.7, 0.04), s, lx, 4.4);
+          put(mesh(cylinder, red, decor, 0, 0, 0, 0.34, 0.88, 0.34), s, lx, 3.85);
+          put(mesh(cylinder, gold, decor, 0, 0, 0, 0.36, 0.18, 0.36), s, lx, 3.85);
+        }
+      }
+      // Lentera gantung hangat di kanan-kiri jembatan Fuji Malam
+      for (let s = 48; s < data.length; s += 48) {
+        if (s >= tunnelStart && s <= tunnelEnd) continue;
+        for (const side of [-1, 1]) {
+          put(mesh(cylinder, 0xff9d36, decor, 0, 0, 0, 0.28, 0.56, 0.28), s, side * 8.1, 2.7);
+          put(mesh(ball, 0xfff3c4, decor, 0, 0, 0, 0.22, 0.22, 0.22), s, side * 8.1, 2.7);
+        }
+      }
+      // Gunung Fuji 3D megah bersalju di cakrawala tengah lintasan
+      const fujiMount = new T.Group();
+      const baseCone = new T.Mesh(
+        new T.ConeGeometry(165, 138, 16),
+        new T.MeshToonMaterial({ color: 0x182b57 }),
+      );
+      baseCone.position.y = 48;
+      const snowCap = new T.Mesh(
+        new T.ConeGeometry(54, 46, 16),
+        new T.MeshToonMaterial({ color: 0xf4f9ff }),
+      );
+      snowCap.position.y = 95;
+      const moonHalo = new T.Mesh(
+        new T.SphereGeometry(22, 16, 12),
+        new T.MeshBasicMaterial({ color: 0xfff6d4 }),
+      );
+      moonHalo.position.set(110, 145, -70);
+      fujiMount.add(baseCone, snowCap, moonHalo);
+      fujiMount.position.set(18, -32, 315);
+      scene.add(fujiMount);
+    }
     await document.fonts.load('142px "Racing Sans One"');
     scene.add(put(banner(), 11.4, 0, 5.53));
     for (let side of [-1, 1])
       for (let i = 0; i < 3; i++) {
         const x = side * (4.15 + 1.05 * i);
         put(
-          mesh(cylinder, ink, decor, 0, 0, 0, 0.024, 0.52, 0.024),
+          mesh(cylinder, isNeon ? 0x0a0d26 : ink, decor, 0, 0, 0, 0.024, 0.52, 0.024),
           12,
           x,
           4.71,
         );
         put(
-          mesh(cylinder, red, decor, 0, 0, 0, 0.247, 0.68, 0.247),
+          mesh(
+            cylinder,
+            isNeon ? (i % 2 ? 0xff2fd6 : 0x00e5ff) : red,
+            decor,
+            0,
+            0,
+            0,
+            0.247,
+            0.68,
+            0.247,
+          ),
           12,
           x,
           4.21,
         );
         for (let k of [-1, 1])
           put(
-            mesh(cylinder, ink, decor, 0, 0, 0, 0.21, 0.115, 0.21),
+            mesh(cylinder, isNeon ? 0x0a0d26 : ink, decor, 0, 0, 0, 0.21, 0.115, 0.21),
             12,
             x,
             4.21 + k * 0.36,
           );
         put(
-          mesh(cylinder, gold, decor, 0, 0, 0, 0.25, 0.135, 0.25),
+          mesh(cylinder, isNeon ? 0xffe052 : gold, decor, 0, 0, 0, 0.25, 0.135, 0.25),
           12,
           x,
           4.21,
@@ -776,17 +1363,28 @@ function stage() {
     for (const s of data.boost) decor.add(put(pad.clone(), s, 0, 0.07));
     for (const a of [-1, 1]) {
       const fan = new T.Group();
-      mesh(ring, ink, fan, 0, 0, 0, 0.54, 0.54, 0.54);
+      mesh(ring, isNeon ? 0x0a0d26 : ink, fan, 0, 0, 0, 0.54, 0.54, 0.54);
       scene.add(put(fan, tunnelStart - 3, a * 12, 4));
       fans.push(fan);
-      mesh(ball, gold, fan, 0, 0, 0.2, 0.77, 0.77, 0.33);
-      mesh(ring, gold, fan, 0, 0, 0.17, 0.51, 0.51, 0.23);
+      mesh(ball, isNeon ? 0xffe052 : gold, fan, 0, 0, 0.2, 0.77, 0.77, 0.33);
+      mesh(ring, isNeon ? 0x00e5ff : gold, fan, 0, 0, 0.17, 0.51, 0.51, 0.23);
       for (let i = 0; i < 4; i++)
-        mesh(box, i % 2 ? red : 0xba2631, fan, 0, 0, 0, 7, 0.71, 0.22).rotateZ(
-          (i * Math.PI) / 4,
-        );
+        mesh(
+          box,
+          isNeon ? (i % 2 ? 0xff2fd6 : 0x6b28e8) : i % 2 ? red : 0xba2631,
+          fan,
+          0,
+          0,
+          0,
+          7,
+          0.71,
+          0.22,
+        ).rotateZ((i * Math.PI) / 4);
     }
-    [red, 0xff9230, gold, 0x49dd98, 0x4daaff, 0x915cfc].forEach((col, i) => {
+    (isNeon
+      ? [0xff2fd6, 0xa833ff, 0x4d5bff, 0x00a8ff, 0x00e5ff, 0xffe052]
+      : [red, 0xff9230, gold, 0x49dd98, 0x4daaff, 0x915cfc]
+    ).forEach((col, i) => {
       const arc = new T.Mesh(
         new T.TorusGeometry(12 + i * 0.68, 0.36, 6, 48, Math.PI),
         new T.MeshBasicMaterial({ color: col }),
@@ -796,9 +1394,11 @@ function stage() {
     batch(decor);
     gardenArt.bake();
     const shieldBubble = new T.SphereGeometry(1, 30, 18);
-    const shade = shadowMap(),
+    craneShadeTex = shadowMap();
+    roundShadeTex = roundShadowMap();
+    const shade = craneShadeTex,
       silhouette = new T.PlaneGeometry(5.85, 3.8).rotateX(-Math.PI / 2);
-    for (const a of R.racers) {
+    for (let i = 0; i < R.MAX_RACERS; i++) {
       let shadow = new T.Mesh(
         silhouette,
         new T.MeshBasicMaterial({
@@ -858,30 +1458,39 @@ function stage() {
     if (R.state === "menu") {
       roll = 0;
       prev = -10;
-      cam.fov = 39;
-      cam.position
-        .set(-4.85, 2.77, -6.26)
-        .multiplyScalar(Math.max(1, 1.79 / cam.aspect));
-      cam.lookAt(0, 1.42, 0);
+      const portrait = cam.aspect < 1;
+      cam.fov = portrait ? 42 : 39;
+      const zoomDist = portrait
+        ? Math.min(2.05, Math.max(1.38, 0.92 / Math.max(0.35, cam.aspect)))
+        : Math.max(1, 1.79 / cam.aspect);
+      cam.position.set(-4.85, 2.77, -6.26).multiplyScalar(zoomDist);
+      const groundedHero = isGroundedVehicle(mySkin.veh);
+      cam.lookAt(0, groundedHero ? 1.52 : 1.44, 0);
       cam.setViewOffset(
         innerWidth,
         innerHeight,
-        -innerWidth * 0.188,
-        innerHeight * 0.072,
+        portrait ? 0 : -innerWidth * 0.16,
+        portrait ? innerHeight * 0.19 : innerHeight * 0.068,
         innerWidth,
         innerHeight,
       );
-      hero.position.y = Math.sin(t * 2.2) * 0.1;
-      hero.rotation.set(
-        -0.06 + 0.04 * Math.sin(t * 2.2),
-        0.08 * Math.sin(t * 0.89),
-        0.28 + 0.07 * Math.sin(t * 1.6),
-      );
+      if (groundedHero) {
+        // Dino, Ayam, Unicorn, Mobil berdiri tegak & berjalan/melaju di tempat (tidak miring terbang!)
+        hero.position.y = 0;
+        hero.rotation.set(0, 0.08 * Math.sin(t * 0.9), 0);
+      } else {
+        hero.position.y = Math.sin(t * 2.2) * 0.1;
+        hero.rotation.set(
+          -0.06 + 0.04 * Math.sin(t * 2.2),
+          0.08 * Math.sin(t * 0.89),
+          0.28 + 0.07 * Math.sin(t * 1.6),
+        );
+      }
       animateRider(hero, t, {
         speed: 155,
         steer: 0,
         drift: 0,
-        air: 3,
+        air: groundedHero ? 0 : 3,
         turbo: 0,
         slow: 0,
         hero: true,
@@ -893,6 +1502,12 @@ function stage() {
     const a = R.player,
       s = a.d,
       p = R.wrap(s);
+    for (let idx = R.racers.length; idx < R.MAX_RACERS; idx++) {
+      if (riders[idx]) riders[idx].visible = false;
+      if (shadows[idx]) shadows[idx].visible = false;
+      if (auras[idx]) auras[idx].visible = false;
+      if (rocketMeshes[idx]) rocketMeshes[idx].visible = false;
+    }
     for (const b of R.racers) {
       const m = riders[b.i],
         h = b.air,
@@ -903,17 +1518,23 @@ function stage() {
       shadows[b.i].visible = m.visible;
       auras[b.i].visible = false;
       if (!m.visible) continue;
-      const bank = b.steer * 0.23 + (b.i ? 0 : roll * 0.5);
+      const vehId = riderVehs[b.i];
+      const grounded = isGroundedVehicle(vehId);
+      const bank =
+        (b.steer * (grounded ? 0.09 : 0.23)) + (b.i ? 0 : roll * (grounded ? 0.22 : 0.5));
       put(
         m,
         b.d,
         b.x,
-        h + 0.13 + 0.04 * Math.sin(t * 8 + b.i) - b.land * 0.105,
+        grounded
+          ? h - b.land * 0.06
+          : h + 0.13 + 0.04 * Math.sin(t * 8 + b.i) - b.land * 0.105,
       );
       m.rotateZ(-bank + b.impact * Math.sin(t * 47) * 0.12);
       m.rotateY(-b.steer * (b.drift ? 0.44 : 0.15));
       m.rotateX(
-        0.039 * Math.sin(t * 6 + b.i) + 0.09 * (b.jump ? b.jump - 0.85 : 0),
+        (grounded ? 0 : 0.039 * Math.sin(t * 6 + b.i)) +
+          0.09 * (b.jump ? b.jump - 0.85 : 0),
       );
       animateRider(m, t, {
         speed: b.v,
@@ -927,11 +1548,15 @@ function stage() {
         detail: delta < 52,
       });
       const stretch = 1 - 0.085 * h;
-      shadows[b.i].scale.set(
-        stretch * (0.93 + 0.055 * Math.cos(flapPhase(m) * 2)),
-        1,
-        stretch,
-      );
+      if (vehId >= 8) {
+        shadows[b.i].scale.set(stretch * 0.62, 1, stretch * 0.92);
+      } else {
+        shadows[b.i].scale.set(
+          stretch * (0.93 + 0.055 * Math.cos(flapPhase(m) * 2)),
+          1,
+          stretch,
+        );
+      }
       (shadows[b.i].material as T.MeshBasicMaterial).opacity = 0.38 - 0.053 * h;
       put(shadows[b.i], b.d - 0.23, b.x + 0.22, 0.064);
       shadows[b.i].rotateY(-b.steer * (b.drift ? 0.44 : 0.15));
@@ -944,7 +1569,8 @@ function stage() {
         u.pulse.value = t * 6;
       }
     }
-    const far = reduced ? 131 : quality === "ULTRA" ? 275 : 238;
+    const tierNow = effectiveTier();
+    const far = tierNow === 0 ? 131 : tierNow >= 2 ? 275 : 238;
     chunks.forEach((g, i) => (g.visible = R.wrap(i * 80 - s + 91) < far + 91));
     islands.forEach((g, i) => (g.visible = R.wrap(i * 80 - s + 80) < far + 80));
     ripples.visible = p > waterStart - 100 && p < waterEnd + 10;
@@ -986,7 +1612,7 @@ function stage() {
       }
     });
     if (presentRow.count) presentRow.instanceMatrix.needsUpdate = true;
-    // Coins ahead of the player (collected ones hidden this lap).
+    // Coins ahead of the player (collected ones hidden on the exact lap ahead).
     coinMesh.count = 0;
     {
       const lapNow = Math.floor(a.d / data.length);
@@ -994,7 +1620,8 @@ function stage() {
         if (coinMesh.count >= 64) return;
         const ahead = R.wrap(coin.s - p);
         if (ahead > 150) return;
-        const lapOf = ahead < data.length / 2 ? lapNow : lapNow - 1;
+        const lapOf = coin.s >= p ? lapNow : lapNow + 1;
+        if (lapOf >= data.laps) return;
         if (R.collectedCoins.has(lapOf + ":" + ci)) return;
         put(giftTransform, coin.s, coin.x, 0.95 + Math.sin(t * 5 + ci) * 0.12);
         giftTransform.rotateY(t * 4 + ci);
@@ -1005,19 +1632,27 @@ function stage() {
       giftTransform.scale.setScalar(1);
       if (coinMesh.count) coinMesh.instanceMatrix.needsUpdate = true;
     }
-    // Rockets in flight.
+    // Rockets in flight (in boss mode flies straight toward dragon).
     R.racers.forEach((b, i) => {
       const mesh = rocketMeshes[i];
+      if (!mesh) return;
       mesh.visible = b.rocket > 0 && R.state === "race";
       if (!mesh.visible) return;
       const flown = (0.85 - b.rocket) / 0.85;
-      put(mesh, b.d + 3 + flown * 46, b.x, 1.35);
-      mesh.scale.setScalar(1 + flown * 0.4);
+      if (R.gameMode === "boss" && boss.active) {
+        const rd = b.d + (boss.d - b.d) * Math.min(1, flown * 1.15);
+        const rx = b.x + (boss.x - b.x) * Math.min(1, flown * 1.15);
+        const ry = 1.35 + flown * 2.9;
+        put(mesh, rd, rx, ry);
+      } else {
+        put(mesh, b.d + 3 + flown * 46, b.x, 1.35);
+      }
+      mesh.scale.setScalar(1 + flown * 0.45);
     });
     drawHazards(a.d, R.timer);
+    drawBoss(t, a.d);
     paintWater(t);
     fish(t, p);
-    fx(t, a, reduced);
     cam.clearViewOffset();
     const cut = Math.abs(s - prev) > 23 || s < prev || prev === -10;
     prev = s;
@@ -1031,15 +1666,18 @@ function stage() {
     heading = smooth(heading, a.steer, 8.5, rate);
     zoom = smooth(
       zoom,
-      62 + 8 * Math.min(1, a.v / 213) + (a.turbo ? 4 : 0),
-      7,
+      62 +
+        8 * Math.min(1, a.v / 213) +
+        (a.turbo ? 6.8 : a.slip > 0.7 ? 2.4 : 0) -
+        (a.slow ? 2.5 : 0),
+      7.8,
       rate,
     );
     cam.fov = zoom;
     cam.updateProjectionMatrix();
     const lift = a.air;
-    const back = 6 + 0.68 * Math.min(1, a.v / 165) + (a.turbo ? 0.15 : 0);
-    const shake = a.impact * 0.096;
+    const back = 6 + 0.68 * Math.min(1, a.v / 165) + (a.turbo ? 0.24 : 0);
+    const shake = Math.max(a.impact, a.hitFlash * 1.15) * 0.12;
     const target = point(
       s - back,
       camX + shake * Math.sin(t * 69),
@@ -1052,12 +1690,15 @@ function stage() {
     const aim = point(s + 9, a.x * 0.73 + heading * 0.71, 1.15 + lift * 0.63);
     cam.lookAt(aim);
     cam.rotateZ(-roll);
+    cam.updateMatrixWorld();
+    const tier = effectiveTier();
+    lastActiveParticles = fx(t, a, tier, cam.quaternion) || 0;
     const dir = aim.sub(target).normalize();
     paintSky(cam.aspect, Math.atan2(dir.z, dir.x), roll, dir.y + 0.145);
     gardenArt.render(
       cam,
       t,
-      quality === "HEMAT" ? 45 : quality === "HD" ? 89 : 125,
+      tier === 0 ? 48 : tier === 1 ? 92 : 132,
     );
     renderer.render(scene, cam);
   }
