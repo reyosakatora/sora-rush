@@ -7,12 +7,35 @@ import { syncBossFromServer } from "./boss";
 import {
   socialLocal,
   setSocialPeers,
+  setSocialPeerSpeaking,
+  setSocialTeleportSyncHook,
   clearSocialPeers,
   applyRemoteSocialState,
   removeSocialPeer,
   triggerSocialBubble,
   QUICK_CHATS,
 } from "./social";
+import { getMyGuildTag, onGuildChange, type GuildTag } from "./guild";
+import {
+  initVoice,
+  startPushToTalk,
+  stopPushToTalk,
+  handleVoiceRtcSignal,
+  setRemotePeerSpeaking,
+  syncVoicePeerSet,
+  shutdownVoice,
+  isLocalTalking,
+  isPeerSpeaking,
+} from "./voice";
+import {
+  getCoins,
+  addCoins,
+  spendCoins,
+  getUnlockedSkins,
+  grantSkinFromTrade,
+  revokeSkinFromTrade,
+  onProgressChange,
+} from "./progression";
 import { cue } from "./audio";
 import {
   EMOTES,
@@ -43,6 +66,20 @@ export type TourneyState = {
   champion: TourneyStanding | null;
 };
 
+export type TradeInfo = {
+  id: string;
+  from: string;
+  to: string;
+  fromName: string;
+  toName: string;
+  coins: number;
+  skinKind: "" | "char" | "veh";
+  skinId: number;
+  wantCoins: number;
+  wantSkinKind: "" | "char" | "veh";
+  wantSkinId: number;
+};
+
 type Player = {
   id: string;
   name: string;
@@ -52,6 +89,8 @@ type Player = {
   veh?: number;
   team?: number;
   disc?: boolean;
+  guild?: GuildTag | null;
+  speaking?: boolean;
 };
 type Hooks = {
   getCourse: () => number;
@@ -115,6 +154,60 @@ export const mpMode = () => roomMode;
 export const mpTourney = () => tourneyState;
 export const mpMyId = () => myId;
 export const mpPlayerCount = () => players.length;
+export const mpOnlinePeers = () =>
+  players.filter((p) => p.id !== myId && !p.disc);
+
+let incomingTrade: TradeInfo | null = null;
+let outgoingTrade: TradeInfo | null = null;
+const tradeListeners = new Set<() => void>();
+function notifyTradeUi() {
+  for (const fn of tradeListeners) fn();
+}
+export function onTradeUiChange(fn: () => void) {
+  tradeListeners.add(fn);
+  return () => tradeListeners.delete(fn);
+}
+export function getPendingTrades() {
+  return { incoming: incomingTrade, outgoing: outgoingTrade };
+}
+export function mpSendTradeOffer(opts: {
+  to: string;
+  coins: number;
+  skinKind?: "" | "char" | "veh";
+  skinId?: number;
+  wantCoins?: number;
+}) {
+  if (!mpActive()) return toast("Trade hanya aktif saat mabar di room!");
+  const un = getUnlockedSkins();
+  send({ t: "wallet", coins: getCoins(), unlockedChars: un.char, unlockedVehs: un.veh });
+  send({
+    t: "tradeOffer",
+    to: opts.to,
+    coins: Math.max(0, Math.floor(opts.coins || 0)),
+    skinKind: opts.skinKind || "",
+    skinId: opts.skinId ?? -1,
+    wantCoins: Math.max(0, Math.floor(opts.wantCoins || 0)),
+  });
+}
+export function mpRespondTrade(tradeId: string, accept: boolean) {
+  if (!mpActive()) return;
+  send({ t: "tradeRespond", tradeId, accept });
+}
+export function mpForceSocialSync() {
+  if (!mpActive() || !started || R.state !== "social") return;
+  sendTimer = 1 / 15;
+  send({
+    t: "state",
+    social: 1,
+    sx: +socialLocal.sx.toFixed(2),
+    sz: +socialLocal.sz.toFixed(2),
+    sy: +socialLocal.sy.toFixed(2),
+    yaw: +socialLocal.yaw.toFixed(3),
+    v: +socialLocal.v.toFixed(2),
+    steer: +socialLocal.steer.toFixed(2),
+    act: socialLocal.act,
+  });
+}
 
 const escHtml = (s: string) =>
   s.replace(/[&<>"']/g, (ch) =>
@@ -150,6 +243,10 @@ panel.innerHTML = `
   <div class="row">
     <button id="mpReady" class="alt" type="button">SIAP</button>
     <button id="mpStart" type="button">MULAI BARENG</button>
+  </div>
+  <div class="row" style="margin-top:6px">
+    <button id="mpMicBtn" class="alt mp-mic" type="button" title="Tahan untuk bicara (Push-To-Talk)">${svgIcon("mic", 15)}MIC (TAHAN)</button>
+    <button id="mpTradeBtn" class="alt" type="button">${svgIcon("trade", 15)}TRADE</button>
   </div>
   <div class="row" style="margin-top:6px"><button id="mpLeave" class="alt" type="button">KELUAR ROOM</button></div>
   <div class="hint" style="margin-top:6px">EMOT CEPAT (16 — GESER)</div>
@@ -274,11 +371,20 @@ function renderLobby() {
         roomMode === "tourney" && tourneyState
           ? tourneyState.standings.find((s) => s.id === p.id)?.points
           : undefined;
+      const guildTag = p.guild
+        ? `<span class="mp-gb" style="border-color:${p.guild.color};color:${p.guild.color}">[${escHtml(p.guild.name.slice(0, 8))}]</span>`
+        : "";
+      const talkIc =
+        (p.id === myId ? isLocalTalking() : isPeerSpeaking(p.id) || p.speaking)
+          ? `<span class="mp-spk" title="Sedang bicara">${svgIcon("mic", 12)}</span>`
+          : "";
       return (
         `<li><i style="background:${riderColors[p.pilot] || "#ff4838"}"></i>` +
         teamTag +
+        guildTag +
         `<span class="mp-pname">${escHtml(p.name)}` +
         `${p.id === myId ? " (kamu)" : ""}${p.id === hostId ? " " + svgIcon("crown", 13) : ""}${p.disc ? " (putus…)" : ""}</span>` +
+        talkIc +
         `${typeof pts === "number" ? `<span class="mp-pts">${pts}P</span>` : ""}` +
         `<b>${p.ready || p.id === hostId ? "SIAP" : ""}</b></li>`
       );
@@ -462,6 +568,10 @@ function connect(then: () => void) {
       return;
     }
     const wasRacing = mpRacing();
+    shutdownVoice();
+    incomingTrade = null;
+    outgoingTrade = null;
+    notifyTradeUi();
     code = "";
     lobbyVer = 0;
     players = [];
@@ -551,9 +661,11 @@ async function onMessage(m: any) {
     if (!m.started) started = false;
     const me = players.find((p) => p.id === myId);
     if (me) myReady = me.ready;
+    syncVoicePeerSet(players.filter((p) => p.id !== myId && !p.disc).map((p) => p.id));
     if (roomMode === "social") {
       setSocialPeers(players, myId);
     }
+    notifyTradeUi();
     applyLineup();
     renderLobby();
     hooks?.update();
@@ -708,6 +820,68 @@ async function onMessage(m: any) {
   }
   if (m.t === "rematchVote") {
     toast("REMATCH " + m.votes + "/" + m.total);
+    return;
+  }
+  if (m.t === "rtc") {
+    void handleVoiceRtcSignal(m.from, m.kind, m.data);
+    return;
+  }
+  if (m.t === "voice") {
+    setRemotePeerSpeaking(m.id, !!m.speaking);
+    setSocialPeerSpeaking(m.id, !!m.speaking);
+    const p = players.find((x) => x.id === m.id);
+    if (p) p.speaking = !!m.speaking;
+    renderLobby();
+    return;
+  }
+  if (m.t === "tradeSent" && m.trade) {
+    outgoingTrade = m.trade;
+    notifyTradeUi();
+    toast(`Tawaran trade dikirim ke ${m.trade.toName}!`);
+    return;
+  }
+  if (m.t === "tradeIncoming" && m.trade) {
+    incomingTrade = m.trade;
+    notifyTradeUi();
+    cue("pickup");
+    toast(`TAWARAN TRADE dari ${m.trade.fromName}!`);
+    return;
+  }
+  if (m.t === "tradeError") {
+    toast(m.msg || "Trade gagal");
+    notifyTradeUi();
+    return;
+  }
+  if (m.t === "tradeCancelled") {
+    if (incomingTrade?.id === m.tradeId) incomingTrade = null;
+    if (outgoingTrade?.id === m.tradeId) outgoingTrade = null;
+    notifyTradeUi();
+    toast("Trade dibatalkan: " + (m.reason || "teman keluar"));
+    return;
+  }
+  if (m.t === "tradeDone") {
+    if (incomingTrade?.id === m.tradeId) incomingTrade = null;
+    if (outgoingTrade?.id === m.tradeId) outgoingTrade = null;
+    if (m.accepted && m.trade) {
+      const tr = m.trade as TradeInfo;
+      if (tr.from === myId) {
+        if (tr.coins > 0) spendCoins(tr.coins);
+        if (tr.wantCoins > 0) addCoins(tr.wantCoins);
+        if (tr.skinKind) revokeSkinFromTrade(tr.skinKind, tr.skinId);
+        if (tr.wantSkinKind) grantSkinFromTrade(tr.wantSkinKind, tr.wantSkinId);
+      } else if (tr.to === myId) {
+        if (tr.wantCoins > 0) spendCoins(tr.wantCoins);
+        if (tr.coins > 0) addCoins(tr.coins);
+        if (tr.skinKind) grantSkinFromTrade(tr.skinKind, tr.skinId);
+        if (tr.wantSkinKind) revokeSkinFromTrade(tr.wantSkinKind, tr.wantSkinId);
+      }
+      cue("buy");
+      toast(`TRADE SUKSES dengan ${tr.from === myId ? tr.toName : tr.fromName}!`);
+    } else {
+      toast("Tawaran trade ditolak.");
+    }
+    notifyTradeUi();
+    return;
   }
 }
 
@@ -895,6 +1069,42 @@ export function initMultiplayer(h: Hooks) {
   R.setBossHitHook((dmg) => {
     if (mpActive() && started && roomMode === "boss") send({ t: "bossHit", dmg });
   });
+  setSocialTeleportSyncHook(mpForceSocialSync);
+  initVoice({
+    isMabarActive: mpActive,
+    getPeerIds: () => players.filter((p) => p.id !== myId && !p.disc).map((p) => p.id),
+    sendRtc: (to, kind, data) => send({ t: "rtc", to, kind, data }),
+    sendVoiceSpeaking: (speaking) => send({ t: "voice", speaking }),
+    onStatusChange: () => {
+      renderLobby();
+      const mb = document.getElementById("mpMicBtn");
+      if (mb) mb.classList.toggle("talking", isLocalTalking());
+    },
+    notify: (t) => toast(t),
+  });
+  onGuildChange(() => {
+    if (mpActive()) send({ t: "guild", guild: getMyGuildTag() });
+  });
+  onProgressChange(() => {
+    if (mpActive()) {
+      const un = getUnlockedSkins();
+      send({ t: "wallet", coins: getCoins(), unlockedChars: un.char, unlockedVehs: un.veh });
+    }
+  });
+  const mpMicBtn = $("mpMicBtn");
+  const startMic = (e: PointerEvent) => {
+    e.preventDefault();
+    mpMicBtn.setPointerCapture(e.pointerId);
+    void startPushToTalk();
+  };
+  const stopMic = () => stopPushToTalk();
+  mpMicBtn.addEventListener("pointerdown", startMic);
+  mpMicBtn.addEventListener("pointerup", stopMic);
+  mpMicBtn.addEventListener("pointercancel", stopMic);
+  mpMicBtn.addEventListener("lostpointercapture", stopMic);
+  $("mpTradeBtn").onclick = () => {
+    window.dispatchEvent(new CustomEvent("sora:openTrade"));
+  };
   const q = new URLSearchParams(location.search).get("room");
   $("mpToggle").onclick = () => {
     setPanelOpen(panel.classList.contains("closed"));
@@ -914,6 +1124,7 @@ export function initMultiplayer(h: Hooks) {
   };
   $("mpCreate").onclick = () => {
     intentionalLeave = false;
+    const un = getUnlockedSkins();
     connect(() =>
       send({
         t: "create",
@@ -923,6 +1134,10 @@ export function initMultiplayer(h: Hooks) {
         mode: R.gameMode,
         skin: mySkin.char,
         veh: mySkin.veh,
+        guild: getMyGuildTag(),
+        coins: getCoins(),
+        unlockedChars: un.char,
+        unlockedVehs: un.veh,
       }),
     );
   };
@@ -932,6 +1147,7 @@ export function initMultiplayer(h: Hooks) {
       .replace(/[^A-Z0-9]/g, "");
     if (c.length < 4) return msg("Isi kode room dulu");
     intentionalLeave = false;
+    const un = getUnlockedSkins();
     connect(() =>
       send({
         t: "join",
@@ -940,6 +1156,10 @@ export function initMultiplayer(h: Hooks) {
         pilot,
         skin: mySkin.char,
         veh: mySkin.veh,
+        guild: getMyGuildTag(),
+        coins: getCoins(),
+        unlockedChars: un.char,
+        unlockedVehs: un.veh,
       }),
     );
   };
@@ -974,6 +1194,7 @@ export function initMultiplayer(h: Hooks) {
   $("mpLeave").onclick = () => {
     intentionalLeave = true;
     clearTimeout(reconnectTimer);
+    shutdownVoice();
     send({ t: "leave" });
     ws?.close();
   };

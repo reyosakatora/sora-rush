@@ -29,6 +29,7 @@ import {
   changeQuality,
   socialScreenPos,
   updateSocialRankBoard,
+  updateSocialGuildBoard,
   resetSocialCamera,
   captureSocialPhoto,
 } from "./world";
@@ -51,6 +52,11 @@ import {
   mpChat,
   mpRoomCode,
   mpPlayerCount,
+  mpOnlinePeers,
+  mpSendTradeOffer,
+  mpRespondTrade,
+  getPendingTrades,
+  onTradeUiChange,
   mpRematch,
   closePanelOnSmall,
   slotNames,
@@ -62,10 +68,31 @@ import {
   emoteSvg,
   makeScrollable,
   openRankPanel,
+  openGuildPanel,
+  openTradePanel,
+  refreshTradeUi,
   toast,
   syncVolumeUi,
   syncWalletUi,
 } from "./extras";
+import { getMyGuild, getMyGuildTag, onGuildChange } from "./guild";
+import { startPushToTalk, stopPushToTalk, isLocalTalking, isPeerSpeaking } from "./voice";
+import {
+  SOCIAL_DISTRICTS,
+  socialEnv,
+  cycleTimeMode,
+  toggleWeatherMode,
+  timeModeLabel,
+  miniGame,
+  startMiniGame,
+  stopMiniGame,
+  pullFishingRod,
+  islandEvent,
+  triggerNextIslandEvent,
+  setSocialSystemHooks,
+  SPRINT_GATES,
+  type SocialDistrictId,
+} from "./socialSystems";
 import { addCoins, finishCoinBonus } from "./progression";
 import {
   calcRacePoints,
@@ -81,10 +108,22 @@ import {
   socialPeerEntries,
   headBubbles,
   currentZone,
+  nearTeleportPad,
+  nearTreehouseLift,
+  onTreehouseBalcony,
+  teleportToDistrict,
+  teleportSocialRaw,
+  rideTreehouseLift,
+  startTreehouseSlide,
+  drawSocialMinimap,
+  hitTestMinimapDistrict,
   QUICK_CHATS,
   nudgeSocialCam,
   peerBadgeColor,
   setSocialAnalog,
+  autoForwardEnabled,
+  autoForwardActive,
+  toggleAutoForward,
   type SocialZone,
 } from "./social";
 
@@ -171,6 +210,12 @@ modeRow.innerHTML = soloModes
   .join("");
 el("course").after(modeRow);
 makeScrollable(modeRow);
+
+const socialMenuHint = document.createElement("div");
+socialMenuHint.id = "socialMenuHint";
+socialMenuHint.hidden = true;
+socialMenuHint.textContent = "4 DISTRIK BARU • 4 MINI GAME • CUACA & EVENT • GUILD & VOICE";
+el("personal").after(socialMenuHint);
 
 function applySoloMode(m: R.GameMode) {
   soloMode = m;
@@ -481,6 +526,7 @@ function update() {
           modeTag +
           (R.record ? "   ◆   REKOR " + fmt(R.record) : ""),
   );
+  socialMenuHint.hidden = !(menu && activeMode === "social");
   if (ready) {
     go.firstElementChild!.textContent =
       activeMode === "social"
@@ -608,11 +654,15 @@ function startSocialMode(spawnIdx = 0, total = 1) {
   void fetchLeaderboard("points", "all").then((res) => {
     updateSocialRankBoard(res.entries);
   });
+  updateSocialGuildBoard(getMyGuild());
+  syncDrawerButtons();
   update();
 }
 
 function exitSocialMode() {
+  stopPushToTalk();
   setPhotoMode(false);
+  socDrawer.hidden = true;
   resetSocialStick();
   R.keys.clear();
   hideSocialOverlays();
@@ -734,6 +784,7 @@ function down(k: string) {
   if (R.state === "social") {
     if (k === "Escape" || k === "KeyP") {
       if (photoMode) setPhotoMode(false);
+      else if (!socDrawer.hidden) socDrawer.hidden = true;
       else exitSocialMode();
       return;
     }
@@ -743,6 +794,46 @@ function down(k: string) {
     }
     if (k === "KeyM") {
       toggleSound();
+      return;
+    }
+    if (k === "KeyT") {
+      cycleTimeMode();
+      syncDrawerButtons();
+      toast("WAKTU: " + timeModeLabel());
+      return;
+    }
+    if (k === "KeyR") {
+      const w = toggleWeatherMode();
+      syncDrawerButtons();
+      toast("CUACA: " + w.toUpperCase());
+      return;
+    }
+    if (k === "KeyE") {
+      const actBtn = el("socZoneAction");
+      if (!actBtn.hidden) actBtn.click();
+      else {
+        triggerNextIslandEvent();
+        syncDrawerButtons();
+      }
+      return;
+    }
+    if (k === "KeyV") {
+      void startPushToTalk();
+      return;
+    }
+    // Shortcut keyboard 1-6: teleport langsung ke distrik!
+    if (/^Digit[1-6]$/.test(k)) {
+      const idx = Number(k.slice(5)) - 1;
+      const dist = SOCIAL_DISTRICTS[idx];
+      if (dist) {
+        teleportToDistrict(dist.id);
+        toast("TELEPORT: " + dist.name);
+      }
+      return;
+    }
+    if (miniGame.active === "pancing" && (k === "Space" || k === "Enter")) {
+      pullFishingRod();
+      syncWalletUi();
       return;
     }
     R.keys.add(k);
@@ -796,7 +887,11 @@ window.onkeydown = (e) => {
   R.audio();
   down(key(e.code));
 };
-window.onkeyup = (e) => R.keys.delete(key(e.code));
+window.onkeyup = (e) => {
+  const k = key(e.code);
+  R.keys.delete(k);
+  if (k === "KeyV") stopPushToTalk();
+};
 const resetControls = bindControls(
   (k) => {
     R.audio();
@@ -881,6 +976,21 @@ function drawMap() {
   map.lineWidth = 6;
   map.strokeStyle = "#fff4d8";
   map.stroke(route);
+  // Penanda garis start/finis di minimap balap
+  const stPt = point(0);
+  map.fillStyle = "#ffcb54";
+  map.fillRect(ox + stPt.x * mapScale - 5, oy + stPt.z * mapScale - 5, 10, 10);
+  // Penanda jalur pintas (shortcut turbo) warna cyan-emas di minimap balap
+  for (const sc of track.shortcuts || []) {
+    const sp = point(sc.s);
+    map.fillStyle = "#21e6e3";
+    map.strokeStyle = "#11213e";
+    map.lineWidth = 2;
+    map.beginPath();
+    map.arc(ox + sp.x * mapScale, oy + sp.z * mapScale, 5.5, 0, 7);
+    map.fill();
+    map.stroke();
+  }
   if (R.gameMode === "boss" && boss.active && !boss.defeated) {
     const bv = point(boss.d);
     map.fillStyle = "#ff381c";
@@ -949,7 +1059,12 @@ tourneyHud.id = "tourneyHud";
 tourneyHud.hidden = true;
 el("hud").append(tourneyHud);
 
-// ---------- Social Island HUD, Ergonomic Phone Joystick/Pad, Quick Chat & Photo Mode ----------
+const splitBadge = document.createElement("div");
+splitBadge.id = "splitBadge";
+splitBadge.hidden = true;
+el("hud").append(splitBadge);
+
+// ---------- Social Island HUD, Minimap, District/MiniGame/Weather/Event Drawer, Voice PTT & Photo Mode ----------
 const socialHud = document.createElement("section");
 socialHud.id = "socialHud";
 socialHud.hidden = true;
@@ -963,15 +1078,62 @@ socialHud.innerHTML = `
   <span class="soc-dot" aria-hidden="true">•</span>
   <span class="soc-seg zone" id="socZonePill"><span>PLAZA TENGAH</span></span>
 </div>
+<div id="socMinimapWrap">
+  <canvas id="socMinimap" width="240" height="240" title="Ketuk distrik untuk teleport"></canvas>
+  <span id="socMinimapLbl">PETA • KETUK</span>
+</div>
+<div id="socEventBanner" hidden>
+  <strong id="socEventTitle"></strong>
+  <small id="socEventDesc"></small>
+</div>
+<div id="socMgHud" hidden>
+  <div class="mg-txt" id="socMgText"></div>
+  <button id="socMgStopBtn" type="button">STOP</button>
+</div>
 <div id="socialTopBtns">
+  <button id="socMenuBtn" type="button" aria-label="Distrik, mini game, cuaca, dan event">${svgIcon("compass", 16)}<span>DISTRIK</span></button>
   <button id="socChatToggle" type="button" aria-label="Chat cepat">${svgIcon("chat", 16)}<span>CHAT</span></button>
   <button id="socPhotoBtn" type="button" aria-label="Mode foto">${svgIcon("camera", 16)}<span>FOTO</span></button>
-  <button id="socRankBtn" type="button" aria-label="Lihat rank global">${svgIcon("trophy", 16)}<span>RANK</span></button>
   <button id="socExitBtn" type="button" aria-label="Keluar Social Island">${svgIcon("exit", 16)}<span>MENU</span></button>
 </div>
+<div id="socDrawer" hidden>
+  <div class="sd-sec">
+    <div class="sd-ttl">SHORTCUT DISTRIK (TOMBOL 1-6)</div>
+    <div class="sd-grid" id="socDistrictGrid"></div>
+  </div>
+  <div class="sd-sec">
+    <div class="sd-ttl">MINI GAME PULAU (HADIAH KOIN)</div>
+    <div class="sd-grid" id="socMiniGameGrid">
+      <button type="button" data-mg="koin">${svgIcon("coin", 14)}KOIN HUNT</button>
+      <button type="button" data-mg="pancing">${svgIcon("game", 14)}PANCING KOI</button>
+      <button type="button" data-mg="ring">${svgIcon("spark", 14)}LOMPAT RING</button>
+      <button type="button" data-mg="sprint">${svgIcon("flag", 14)}SPRINT PULAU</button>
+    </div>
+  </div>
+  <div class="sd-sec">
+    <div class="sd-ttl">CUACA • SIANG/MALAM • EVENT</div>
+    <div class="sd-grid">
+      <button id="socTimeBtn" type="button">${svgIcon("sun", 14)}<span>AUTO</span></button>
+      <button id="socWeatherBtn" type="button">${svgIcon("rain", 14)}<span>CERAH</span></button>
+      <button id="socEventBtn" type="button">${svgIcon("spark", 14)}<span>PICU EVENT</span></button>
+      <button id="socGuildBtn" type="button">${svgIcon("guild", 14)}<span>GUILD</span></button>
+      <button id="socTradeBtn" type="button">${svgIcon("trade", 14)}<span>TRADE</span></button>
+      <button id="socRankBtn" type="button">${svgIcon("trophy", 14)}<span>RANK</span></button>
+      <button id="socAutoBtn" type="button">${svgIcon("flag", 14)}<span>AUTO MAJU</span></button>
+    </div>
+  </div>
+</div>
 <button id="socZoneAction" type="button" hidden></button>
+<div id="socFishBar" hidden>
+  <div id="socFishMsg">Tunggu jarum di zona EMAS lalu tarik!</div>
+  <div id="socFishTrack">
+    <div id="socFishZone"></div>
+    <div id="socFishCursor"></div>
+  </div>
+  <button id="socFishPullBtn" type="button">TARIK PANCING!</button>
+</div>
 <div id="socChatStrip" hidden></div>
-<div id="socHelpPc">WASD / Panah: Jalan santai  •  SPACE: Lompat  •  Seret layar: Putar kamera  •  F: Foto Mode  •  ESC: Menu</div>
+<div id="socHelpPc">MAJU OTOMATIS: pencet W sekali jalan terus, S buat rem • WASD • SPACE • 1-6: Teleport • T: Waktu • R: Hujan • V: Mic • F: Foto</div>
 <div id="socTouch">
   <div id="socPadLeft">
     <div id="socStick" aria-label="Joystick gerak Social Island">
@@ -991,10 +1153,154 @@ socialHud.innerHTML = `
     </div>
   </div>
   <div id="socPadRight">
+    <button id="socMicBtn" type="button" aria-label="Mikrofon tahan untuk bicara">${svgIcon("mic", 22)}<span>MIC</span></button>
     <button id="socHopBtn" type="button" data-skey="Space" aria-label="Lompat">${svgIcon("hop", 24)}<span>LOMPAT</span></button>
   </div>
 </div>`;
 document.body.append(socialHud);
+
+const socDrawer = el("socDrawer");
+const socMinimap = canvas("socMinimap");
+const socMinimapCtx = socMinimap.getContext("2d")!;
+
+// Isi tombol shortcut distrik 1-6
+const distGrid = el("socDistrictGrid");
+SOCIAL_DISTRICTS.forEach((d) => {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.dataset.dist = d.id;
+  b.innerHTML = `<span style="color:${d.color}">${d.key}</span> ${d.shortName}`;
+  b.onclick = () => {
+    R.audio();
+    teleportToDistrict(d.id);
+    socDrawer.hidden = true;
+    toast("TELEPORT: " + d.name);
+  };
+  distGrid.append(b);
+});
+
+// Tap minimap langsung teleport ke distrik yang diketuk (atau buka drawer kalau meleset)
+socMinimap.onclick = (e) => {
+  R.audio();
+  const rect = socMinimap.getBoundingClientRect();
+  const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
+  const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
+  const hit = hitTestMinimapDistrict(nx, ny);
+  if (hit) {
+    teleportToDistrict(hit);
+    const d = SOCIAL_DISTRICTS.find((x) => x.id === hit);
+    if (d) toast("TELEPORT: " + d.name);
+  } else {
+    socDrawer.hidden = !socDrawer.hidden;
+    syncDrawerButtons();
+  }
+};
+
+function syncDrawerButtons() {
+  el("socTimeBtn").querySelector("span")!.textContent = timeModeLabel();
+  el("socWeatherBtn").querySelector("span")!.textContent = socialEnv.weather.toUpperCase();
+  el("socWeatherBtn").classList.toggle("on", socialEnv.weather === "hujan");
+  el("socAutoBtn").querySelector("span")!.textContent =
+    "AUTO MAJU " + (autoForwardEnabled ? "ON" : "OFF");
+  el("socAutoBtn").classList.toggle("on", autoForwardEnabled);
+  el("socMiniGameGrid")
+    .querySelectorAll<HTMLButtonElement>("button")
+    .forEach((b) => b.classList.toggle("on", b.dataset.mg === miniGame.active));
+}
+
+el("socMenuBtn").onclick = () => {
+  R.audio();
+  cue("click");
+  socDrawer.hidden = !socDrawer.hidden;
+  if (!socDrawer.hidden) {
+    socChatStrip.hidden = true;
+    syncDrawerButtons();
+  }
+};
+el("socMiniGameGrid")
+  .querySelectorAll<HTMLButtonElement>("button")
+  .forEach((b) => {
+    b.onclick = () => {
+      R.audio();
+      const id = b.dataset.mg as "koin" | "pancing" | "ring" | "sprint";
+      startMiniGame(id);
+      socDrawer.hidden = true;
+      syncDrawerButtons();
+    };
+  });
+el("socMgStopBtn").onclick = () => {
+  R.audio();
+  stopMiniGame();
+  syncDrawerButtons();
+};
+el("socFishPullBtn").onclick = () => {
+  R.audio();
+  pullFishingRod();
+  syncWalletUi();
+};
+el("socTimeBtn").onclick = () => {
+  R.audio();
+  cue("click");
+  cycleTimeMode();
+  syncDrawerButtons();
+  toast("WAKTU: " + timeModeLabel());
+};
+el("socWeatherBtn").onclick = () => {
+  R.audio();
+  cue("click");
+  const w = toggleWeatherMode();
+  syncDrawerButtons();
+  toast("CUACA: " + w.toUpperCase());
+};
+el("socEventBtn").onclick = () => {
+  R.audio();
+  triggerNextIslandEvent();
+  socDrawer.hidden = true;
+  syncDrawerButtons();
+};
+el("socAutoBtn").onclick = () => {
+  R.audio();
+  cue("click");
+  const on = toggleAutoForward();
+  syncDrawerButtons();
+  toast(on ? "AUTO MAJU ON: pencet maju sekali, jalan terus" : "AUTO MAJU OFF");
+};
+el("socGuildBtn").onclick = () => {
+  R.audio();
+  cue("click");
+  socDrawer.hidden = true;
+  openGuildPanel();
+};
+el("socTradeBtn").onclick = () => {
+  R.audio();
+  cue("click");
+  socDrawer.hidden = true;
+  openTradePanel();
+};
+
+// Push-to-Talk MIC button di Social Island HUD (hold to speak, solo disabled info)
+const socMicBtn = el("socMicBtn");
+socMicBtn.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  R.audio();
+  if (!mpActive()) {
+    toast("Voice Push-To-Talk aktif saat mabar di room!");
+    return;
+  }
+  socMicBtn.setPointerCapture(e.pointerId);
+  void startPushToTalk();
+});
+for (const ev of ["pointerup", "pointercancel", "lostpointercapture"] as const) {
+  socMicBtn.addEventListener(ev, () => stopPushToTalk());
+}
+
+setSocialSystemHooks({
+  notify: (m) => {
+    toast(m);
+    syncWalletUi();
+  },
+  teleport: (x, y, z, yaw) => teleportSocialRaw(x, y, z, yaw, true),
+});
 
 const photoBar = document.createElement("div");
 photoBar.id = "photoBar";
@@ -1021,12 +1327,16 @@ function setPhotoMode(on: boolean) {
   photoMode = on;
   document.body.classList.toggle("photo-mode", on);
   photoBar.hidden = !(R.state === "social" && on);
-  if (on) socChatStrip.hidden = true;
+  if (on) {
+    socChatStrip.hidden = true;
+    socDrawer.hidden = true;
+  }
 }
 
 el("socChatToggle").onclick = () => {
   R.audio();
   cue("click");
+  socDrawer.hidden = true;
   socChatStrip.hidden = !socChatStrip.hidden;
 };
 el("socPhotoBtn").onclick = () => {
@@ -1037,6 +1347,7 @@ el("socPhotoBtn").onclick = () => {
 el("socRankBtn").onclick = () => {
   R.audio();
   cue("click");
+  socDrawer.hidden = true;
   openRankPanel();
 };
 el("socExitBtn").onclick = () => {
@@ -1168,11 +1479,35 @@ const ZONE_META: Record<
 > = {
   "": { name: "KELILING PULAU" },
   plaza: { name: "PLAZA TENGAH" },
-  pond: { name: "KOLAM & AIR TERJUN" },
+  pond: {
+    name: "KOLAM & AIR TERJUN",
+    btn: "MULAI PANCING KOI!",
+    act: () => startMiniGame("pancing"),
+  },
+  pantai: {
+    name: "PANTAI KOI",
+    btn: "PANCING KOI DI DERMAGA!",
+    act: () => startMiniGame("pancing"),
+  },
+  pasar: {
+    name: "PASAR SAKURA",
+    btn: "LIHAT GUILD / TRADE",
+    act: () => openGuildPanel(),
+  },
+  taman: {
+    name: "TAMAN BUNGA",
+    btn: "MAIN LOMPAT RING!",
+    act: () => startMiniGame("ring"),
+  },
+  pohon: {
+    name: "RUMAH POHON",
+    btn: "NAIK LIFT KE BALKON ▲",
+    act: () => rideTreehouseLift(),
+  },
   stage: {
     name: "PANGGUNG EMOT",
     btn: "TAMPIL EMOT PANGGUNG!",
-    act: () => mpEmote(9), // Emot PESTA di panggung!
+    act: () => mpEmote(9),
   },
   photo: {
     name: "AREA FOTO",
@@ -1191,11 +1526,12 @@ const ZONE_META: Record<
   },
 };
 
-let lastZoneAction: SocialZone = "";
+let lastActionKey = "";
+let activeActionFn: (() => void) | null = null;
 el("socZoneAction").onclick = () => {
   R.audio();
   cue("click");
-  ZONE_META[currentZone]?.act?.();
+  activeActionFn?.();
 };
 
 function socialHudTick() {
@@ -1211,16 +1547,97 @@ function socialHudTick() {
 
   const zm = ZONE_META[currentZone];
   el("socZonePill").firstElementChild!.textContent = zm.name;
+
+  // Update Minimap Social Island
+  drawSocialMinimap(socMinimapCtx, socMinimap.width, socMinimap.height, t);
+
+  // Update Voice PTT MIC button status
+  const talkingNow = isLocalTalking();
+  socMicBtn.classList.toggle("talking", talkingNow);
+  socMicBtn.classList.toggle("solo-off", !mpActive());
+  socMicBtn.querySelector("span")!.textContent = !mpActive()
+    ? "MIC•MABAR"
+    : talkingNow
+      ? "BICARA…"
+      : "MIC";
+
+  // Update Island Event Banner
+  const evBan = el("socEventBanner");
+  if (islandEvent.active && !photoMode) {
+    evBan.hidden = false;
+    el("socEventTitle").textContent = `${islandEvent.title}  (${Math.ceil(islandEvent.timeLeft)}s)`;
+    el("socEventDesc").textContent = islandEvent.desc;
+  } else {
+    evBan.hidden = true;
+  }
+
+  // Update Mini-Game HUD & Pancing Koi Bar
+  const mgHud = el("socMgHud");
+  const fishBar = el("socFishBar");
+  if (miniGame.active && !photoMode) {
+    mgHud.hidden = false;
+    let txt = "";
+    if (miniGame.active === "koin") {
+      txt = `KOIN HUNT: <b>${miniGame.score}/${miniGame.goal}</b>  •  +${miniGame.coinsEarned} KOIN`;
+    } else if (miniGame.active === "pancing") {
+      txt = `PANCING KOI: <b>${miniGame.score}/${miniGame.goal}</b>  •  +${miniGame.coinsEarned} KOIN`;
+    } else if (miniGame.active === "ring") {
+      txt = `LOMPAT RING: <b>${miniGame.score}/${miniGame.goal}</b>  •  ${Math.ceil(miniGame.timer)}s`;
+    } else if (miniGame.active === "sprint") {
+      const nextName = SPRINT_GATES[miniGame.sprintIdx]?.name || "FINIS";
+      txt = `SPRINT ${miniGame.timer.toFixed(1)}s  •  KE: <b>${nextName}</b>` +
+        (miniGame.sprintBest ? `  (BEST ${miniGame.sprintBest.toFixed(1)}s)` : "");
+    }
+    el("socMgText").innerHTML = txt;
+    fishBar.hidden = miniGame.active !== "pancing";
+    if (miniGame.active === "pancing") {
+      el("socFishMsg").textContent = miniGame.fishLastCatch;
+      const zEl = el("socFishZone");
+      zEl.style.left = (miniGame.fishTargetStart * 100).toFixed(1) + "%";
+      zEl.style.width = (miniGame.fishTargetWidth * 100).toFixed(1) + "%";
+      el("socFishCursor").style.left = (miniGame.fishPhase * 100).toFixed(1) + "%";
+    }
+  } else {
+    mgHud.hidden = true;
+    fishBar.hidden = true;
+  }
+
+  // Contextual Zone / Rumah Pohon / Teleport Pad Action Button
   const actBtn = el("socZoneAction");
-  if (zm.btn && !photoMode) {
+  let actKey = "";
+  let actLabel = "";
+  activeActionFn = null;
+  if (!photoMode && !miniGame.active) {
+    if (onTreehouseBalcony) {
+      actKey = "slide";
+      actLabel = "LUNCUR PEROSOTAN TURUN!";
+      activeActionFn = () => startTreehouseSlide();
+    } else if (nearTreehouseLift) {
+      actKey = "lift";
+      actLabel = "NAIK LIFT KE BALKON ▲";
+      activeActionFn = () => rideTreehouseLift();
+    } else if (nearTeleportPad) {
+      actKey = "pad:" + nearTeleportPad;
+      actLabel = "TELEPORT KE DISTRIK LAIN";
+      activeActionFn = () => {
+        socDrawer.hidden = false;
+        syncDrawerButtons();
+      };
+    } else if (zm.btn && zm.act) {
+      actKey = "zone:" + currentZone;
+      actLabel = zm.btn;
+      activeActionFn = zm.act;
+    }
+  }
+  if (actKey && activeActionFn) {
     actBtn.hidden = false;
-    if (lastZoneAction !== currentZone) {
-      actBtn.textContent = zm.btn;
-      lastZoneAction = currentZone;
+    if (lastActionKey !== actKey) {
+      actBtn.textContent = actLabel;
+      lastActionKey = actKey;
     }
   } else {
     actBtn.hidden = true;
-    lastZoneAction = "";
+    lastActionKey = "";
   }
 
   if (photoMode) {
@@ -1228,12 +1645,29 @@ function socialHudTick() {
     return;
   }
 
-  // Slot 0 = pemain lokal (hanya bubble di atas kepala saat emot/chat)
-  socTags[0].style.display = "none";
+  // Slot 0 = pemain lokal (tampilkan badge Guild + ikon MIC saat bicara + bubble)
+  const myGuild = getMyGuildTag();
+  const meTag = socTags[0];
+  if (myGuild || talkingNow) {
+    const posMe = socialScreenPos(socialLocal.sx, socialLocal.sy + 3.05, socialLocal.sz);
+    if (posMe) {
+      meTag.textContent =
+        (talkingNow ? "🎙 " : "") +
+        (myGuild ? `[${myGuild.name.slice(0, 10)}] ` : "") +
+        (slotNames[0] || getPlayerName());
+      meTag.style.borderColor = talkingNow ? "#46dc82" : myGuild?.color || "#ffcb54";
+      meTag.style.display = "block";
+      meTag.style.left = posMe.x + "px";
+      meTag.style.top = posMe.y + "px";
+    } else meTag.style.display = "none";
+  } else {
+    meTag.style.display = "none";
+  }
+
   const myBubble = headBubbles.get("me");
   const b0 = socBubbles[0];
   if (myBubble) {
-    const pos = socialScreenPos(socialLocal.sx, socialLocal.sy + 3.4, socialLocal.sz);
+    const pos = socialScreenPos(socialLocal.sx, socialLocal.sy + 3.65, socialLocal.sz);
     if (pos) {
       const key = `${myBubble.emote ?? -1}:${myBubble.text ?? ""}`;
       if (b0.dataset.k !== key) {
@@ -1251,7 +1685,7 @@ function socialHudTick() {
     b0.style.display = "none";
   }
 
-  // Slot 1..7 = pemain mabar di island
+  // Slot 1..7 = pemain mabar di island (nama + badge Guild + indikator MIC bicara!)
   for (let i = 1; i < R.MAX_RACERS; i++) {
     const peer = peers[i - 1];
     const tag = socTags[i];
@@ -1267,8 +1701,12 @@ function socialHudTick() {
       bub.style.display = "none";
       continue;
     }
-    tag.textContent = peer.name;
-    tag.style.borderColor = peerBadgeColor(peer.pilot);
+    const spk = isPeerSpeaking(peer.id) || peer.speaking;
+    tag.textContent =
+      (spk ? "🎙 " : "") +
+      (peer.guild ? `[${peer.guild.name.slice(0, 8)}] ` : "") +
+      peer.name;
+    tag.style.borderColor = spk ? "#46dc82" : peer.guild?.color || peerBadgeColor(peer.pilot);
     tag.style.display = "block";
     tag.style.left = pos.x + "px";
     tag.style.top = pos.y + "px";
@@ -1291,6 +1729,22 @@ function socialHudTick() {
     }
   }
 }
+
+(window as unknown as Record<string, unknown>).__soraSocialState = () => ({
+  sx: +socialLocal.sx.toFixed(2),
+  sy: +socialLocal.sy.toFixed(2),
+  sz: +socialLocal.sz.toFixed(2),
+  zone: currentZone,
+  timeMode: socialEnv.timeMode,
+  weather: socialEnv.weather,
+  miniGame: miniGame.active,
+  miniGameScore: miniGame.score,
+  event: islandEvent.active,
+  guild: getMyGuildTag(),
+  autoMaju: autoForwardEnabled,
+  autoMajuAktif: autoForwardActive,
+  v: +socialLocal.v.toFixed(2),
+});
 
 const meter = (id: string, value: number) =>
   ((el(id) as HTMLMeterElement).value = value);
@@ -1372,6 +1826,16 @@ function hud() {
       `TURNAMEN • RONDE ${tState.round}/${tState.totalRounds}${tState.round === 2 ? " (SEMI)" : tState.round === 3 ? " (FINAL)" : ""}`,
       true,
     );
+  }
+
+  // Split Time Checkpoint + Selisih Rekor
+  if (R.splitBanner.left > 0 && R.splitBanner.text) {
+    splitBadge.hidden = false;
+    set("splitBadge", R.splitBanner.text);
+    splitBadge.classList.toggle("fast", R.splitBanner.hasBest && R.splitBanner.delta <= 0);
+    splitBadge.classList.toggle("slow", R.splitBanner.hasBest && R.splitBanner.delta > 0);
+  } else {
+    splitBadge.hidden = true;
   }
 
   set("clock", fmt(Math.max(0, R.timer)));
@@ -1539,6 +2003,23 @@ function overlay(mode: "menu" | "race" | "social") {
           "rgba(186,66,104,0.34)",
         );
         c.restore();
+      }
+      // Efek hujan 2D depan layar saat cuaca HUJAN di Social Island!
+      if (socialEnv.rainLevel > 0.06) {
+        const rCnt = Math.round(92 * scale2D * socialEnv.rainLevel);
+        c.lineCap = "round";
+        for (let j = 0; j < rCnt; j++) {
+          const u = (t * (1.7 + (j % 4) * 0.25) + j * 0.173) % 1;
+          const rx = ((j * 167.3) % 1560) - 40 - u * 115;
+          const ry = u * 900 - 40;
+          const len = 26 + (j % 3) * 14;
+          c.strokeStyle = j % 3 === 0 ? "rgba(218,247,255,0.68)" : "rgba(130,214,255,0.52)";
+          c.lineWidth = 1.8 + (j % 2) * 0.8;
+          c.beginPath();
+          c.moveTo(rx, ry);
+          c.lineTo(rx - len * 0.24, ry + len);
+          c.stroke();
+        }
       }
       if (tier >= 1) {
         c.lineCap = "round";
@@ -2175,7 +2656,14 @@ initExtras({
   onEmote: (i) => mpEmote(i),
   onGarasiOpen: closePanelOnSmall,
   onToggleSound: toggleSound,
+  onGuildUpdate: () => updateSocialGuildBoard(getMyGuild()),
+  getOnlinePeers: mpOnlinePeers,
+  getPendingTrades,
+  onSendTrade: mpSendTradeOffer,
+  onRespondTrade: mpRespondTrade,
 });
+onTradeUiChange(refreshTradeUi);
+onGuildChange(() => updateSocialGuildBoard(getMyGuild()));
 syncBoard();
 update();
 loadCourse(0);

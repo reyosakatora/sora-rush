@@ -133,6 +133,7 @@ function buildCoins() {
 }
 buildCoins();
 export const notice = { text: "", left: 0 };
+export const splitBanner = { text: "", delta: 0, hasBest: false, left: 0 };
 export let state = "menu",
   timer = 0,
   record = 0,
@@ -142,7 +143,28 @@ let ticks = 0,
   previousLap = 0,
   braking = false,
   messagePriority = 0;
+let bestSplits: number[] = [];
 const recordKey = () => ["kazeBest","senjaBest","neonBest","snowBest","fujiBest"][course] ?? "kazeBest";
+const splitsKey = () => "soraSplits_" + course;
+function loadBestSplits() {
+  bestSplits = [];
+  try {
+    const raw = localStorage.getItem(splitsKey());
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) bestSplits = parsed.map((v) => Number(v) || 0);
+    }
+  } catch {}
+}
+function saveBestSplits() {
+  try {
+    localStorage.setItem(splitsKey(), JSON.stringify(bestSplits));
+  } catch {}
+}
+function fmtSplit(n: number) {
+  const u = Math.round(n * 100);
+  return Math.floor(u / 6000) + ":" + ((u % 6000) / 100).toFixed(2).padStart(5, "0");
+}
 export function switchTrack(index: number) {
   if (state !== "menu") return;
   select(index);
@@ -156,6 +178,7 @@ export function switchTrack(index: number) {
     const old = Number(localStorage.getItem(recordKey()));
     if (Number.isFinite(old) && old > 0) record = old;
   } catch {}
+  loadBestSplits();
 }
 switchTrack(0);
 function announce(text: string, duration = 0.85, priority = 1) {
@@ -184,6 +207,8 @@ export function start(opts?: { bossMaxHp?: number; remoteBoss?: boolean }) {
   collectedCoins.clear();
   notice.left = 0;
   notice.text = "";
+  splitBanner.left = 0;
+  splitBanner.text = "";
   state = "race";
   for (const a of racers) Object.assign(a, rider(a.i));
   resetBoss(
@@ -231,6 +256,7 @@ export function home() {
   analogSteer = 0;
   analogActive = false;
   notice.left = 0;
+  splitBanner.left = 0;
   resetBoss(false);
 }
 
@@ -692,6 +718,17 @@ function advance(a: Racer) {
       boost(a, 1.8);
       if (human) announce("TURBO!");
     }
+  // Jalur pintas berani (shortcut boost pad + turbo ring di tepi lintasan!)
+  for (const sc of track.shortcuts || []) {
+    if (crossed(sc.s) && Math.abs(laneAt(sc.s) - sc.x) <= 2.35) {
+      boost(a, 2.45);
+      a.coins += 3;
+      if (human) {
+        cue("coin");
+        announce("JALUR PINTAS TURBO! +3 KOIN", 1.15, 3);
+      }
+    }
+  }
 
   const result = resolveHazard(a, oldX, move, timer);
   if (result === "block") a.shieldDeflect = 1;
@@ -711,8 +748,33 @@ function advance(a: Racer) {
   a.d += move;
   const checkpoint = ((a.cp + 1) * length) / 4;
   if (a.d >= checkpoint) {
+    const crossTime = timer - ((a.d - checkpoint) / move) * h;
+    const cpIdx = a.cp;
     a.cp++;
-    if (a.cp % 4 === 0) lap(a, timer - ((a.d - checkpoint) / move) * h);
+    if (human && cpIdx < track.laps * 4) {
+      const prevBest = bestSplits[cpIdx];
+      const cpLabel = `CP ${(cpIdx % 4) + 1}`;
+      if (prevBest && prevBest > 0) {
+        const delta = crossTime - prevBest;
+        const sign = delta <= 0 ? "-" : "+";
+        splitBanner.text = `${cpLabel}  ${fmtSplit(crossTime)}  (${sign}${Math.abs(delta).toFixed(2)}s)`;
+        splitBanner.delta = delta;
+        splitBanner.hasBest = true;
+        splitBanner.left = 2.3;
+        if (crossTime < prevBest) {
+          bestSplits[cpIdx] = +crossTime.toFixed(2);
+          saveBestSplits();
+        }
+      } else {
+        splitBanner.text = `${cpLabel}  ${fmtSplit(crossTime)}`;
+        splitBanner.delta = 0;
+        splitBanner.hasBest = false;
+        splitBanner.left = 2.0;
+        bestSplits[cpIdx] = +crossTime.toFixed(2);
+        saveBestSplits();
+      }
+    }
+    if (a.cp % 4 === 0) lap(a, crossTime);
   }
 }
 
@@ -768,6 +830,7 @@ export function step() {
     return;
   }
   notice.left = Math.max(0, notice.left - h);
+  splitBanner.left = Math.max(0, splitBanner.left - h);
   for (const a of racers) if (!a.finished && !remoteSlots.has(a.i)) advance(a);
   separate();
   if (gameMode === "boss" && boss.active) {

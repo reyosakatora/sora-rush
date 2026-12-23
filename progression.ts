@@ -146,6 +146,43 @@ export function addCoins(amount: number) {
   notify();
   return coins;
 }
+export function spendCoins(amount: number): boolean {
+  const n = Math.max(0, Math.floor(amount));
+  if (!n) return true;
+  if (coins < n) return false;
+  coins -= n;
+  saveCoins();
+  notify();
+  return true;
+}
+export function getUnlockedSkins(): { char: number[]; veh: number[] } {
+  return {
+    char: [...unlockedChars].sort((a, b) => a - b),
+    veh: [...unlockedVehs].sort((a, b) => a - b),
+  };
+}
+export function grantSkinFromTrade(kind: "char" | "veh", idx: number) {
+  if (kind === "char" && idx >= 0 && idx < CHAR_PRICES.length) {
+    unlockedChars.add(idx);
+    saveUnlocked();
+    notify();
+  } else if (kind === "veh" && idx >= 0 && idx < VEH_PRICES.length) {
+    unlockedVehs.add(idx);
+    saveUnlocked();
+    notify();
+  }
+}
+export function revokeSkinFromTrade(kind: "char" | "veh", idx: number) {
+  if (kind === "char" && charPrice(idx) > 0) {
+    unlockedChars.delete(idx);
+    saveUnlocked();
+    notify();
+  } else if (kind === "veh" && vehPrice(idx) > 0) {
+    unlockedVehs.delete(idx);
+    saveUnlocked();
+    notify();
+  }
+}
 export function charPrice(i: number) {
   return CHAR_PRICES[i] ?? 0;
 }

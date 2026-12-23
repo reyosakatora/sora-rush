@@ -30,6 +30,15 @@ import {
   getPlayerName,
   setPlayerName,
 } from "./leaderboard";
+import {
+  getMyGuild,
+  createGuild,
+  joinGuild,
+  leaveGuild,
+  onGuildChange,
+  GUILD_COLORS,
+} from "./guild";
+import { getUnlockedSkins } from "./progression";
 
 export const EMOTES = [
   "HALO",
@@ -68,11 +77,37 @@ export const EMOTE_TEXT = [
   "Petir!",
 ];
 
+type TradeOfferInput = {
+  to: string;
+  coins: number;
+  skinKind?: "" | "char" | "veh";
+  skinId?: number;
+  wantCoins?: number;
+};
+type PendingTradeSummary = {
+  id: string;
+  from: string;
+  to: string;
+  fromName: string;
+  toName: string;
+  coins: number;
+  skinKind: "" | "char" | "veh";
+  skinId: number;
+  wantCoins: number;
+};
 type Hooks = {
   onSkin: () => void;
   onEmote: (i: number) => void;
   onGarasiOpen?: () => void;
   onToggleSound?: () => void;
+  onGuildUpdate?: () => void;
+  getOnlinePeers?: () => { id: string; name: string }[];
+  getPendingTrades?: () => {
+    incoming: PendingTradeSummary | null;
+    outgoing: PendingTradeSummary | null;
+  };
+  onSendTrade?: (opts: TradeOfferInput) => void;
+  onRespondTrade?: (tradeId: string, accept: boolean) => void;
 };
 let hooks: Hooks;
 
@@ -128,6 +163,16 @@ export function svgIcon(name: string, size = 16) {
     chat: '<path d="M4 5h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4.5 3.5V17H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/><circle cx="8.5" cy="11" r="1.1" fill="currentColor"/><circle cx="12" cy="11" r="1.1" fill="currentColor"/><circle cx="15.5" cy="11" r="1.1" fill="currentColor"/>',
     exit: '<path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M15 8l5 4-5 4M9 12h11" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>',
     hop: '<path d="M12 4v11M7 9l5-5 5 5M5 19h14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+    micOff: '<rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" opacity=".45"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M4 4l16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+    guild: '<path d="M12 2.5L4.5 6v6c0 5 3.3 8.4 7.5 10 4.2-1.6 7.5-5 7.5-10V6z" fill="currentColor" stroke="#11213e" stroke-width="1.4"/><path d="M12 6.5l1.7 3.4 3.8.5-2.8 2.6.7 3.8-3.4-1.8-3.4 1.8.7-3.8-2.8-2.6 3.8-.5z" fill="#ffcb54"/>',
+    trade: '<path d="M4 8h14l-3.5-3.5M20 16H6l3.5 3.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
+    compass: '<circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2.1"/><path d="M15.8 8.2l-2.3 5.3-5.3 2.3 2.3-5.3z" fill="#ffcb54" stroke="#11213e" stroke-width="1"/>',
+    sun: '<circle cx="12" cy="12" r="4.5" fill="#ffcb54"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
+    moon: '<path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a7.5 7.5 0 1 0 10 10z" fill="#ffcb54" stroke="currentColor" stroke-width="1.5"/>',
+    rain: '<path d="M6.5 14h11a4 4 0 0 0 .5-7.9A5.5 5.5 0 0 0 7.2 7.2 3.5 3.5 0 0 0 6.5 14z" fill="currentColor"/><path d="M8 17l-1 3.5M12 17l-1 3.5M16 17l-1 3.5" stroke="#54e0ff" stroke-width="2.2" stroke-linecap="round"/>',
+    game: '<rect x="3" y="7" width="18" height="11" rx="4" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M7.5 12.5h4M9.5 10.5v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="15.5" cy="11.5" r="1.2" fill="#ffcb54"/><circle cx="17.5" cy="13.5" r="1.2" fill="#f6372b"/>',
+    spark: '<path d="M12 2l2.4 6.6L21 11l-6.6 2.4L12 20l-2.4-6.6L3 11l6.6-2.4z" fill="#ffcb54" stroke="#11213e" stroke-width="1.2"/>',
   };
   return `<svg class="ic" viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${paths[name] || ""}</svg>`;
 }
@@ -827,8 +872,8 @@ aside #nextRound{background:#f6372b;border:2px solid #ffcb54}
   #socialTopBtns{right:var(--safe-r,10px);top:calc(var(--safe-t,8px) + var(--top-btn,52px) + 8px);gap:10px}
   #socialTopBtns button{padding:8px 12px;font-size:13px;border-width:2px;min-height:56px}
   #socZoneAction{top:calc(var(--safe-t,8px) + var(--top-btn,44px) + 6px);font-size:12px;padding:5px 10px;border-width:2px}
-  #socChatStrip{bottom:52px;max-width:min(46vw,310px);padding:3px 4px}
-  #socChatStrip button{padding:4px 8px;font-size:11px}
+  #socChatStrip{bottom:84px;max-width:min(48vw,320px);padding:4px 5px}
+  #socChatStrip button{padding:6px 10px;font-size:12px}
   #socTouch button{width:64px;height:60px;border-width:2px}
   #socTouch #socHopBtn{width:92px;height:92px;font-size:11px}
   #menuTools{
@@ -940,6 +985,209 @@ aside #nextRound{background:#f6372b;border:2px solid #ffcb54}
   .mp-toast{font-size:30px;padding:12px 28px;border-width:4px;border-radius:16px}
   .mp-tag{font-size:24px;padding:6px 16px;border-width:3px;border-radius:10px}
 }
+/* Guild, Voice PTT, Trade, Expanded Social Island HUD, Minimap, Mini Game, Event Banner & Racing Split Time */
+.mp-gb{font-size:10px;padding:1px 4px;border:1.5px solid #ffcb54;border-radius:4px;white-space:nowrap;flex:none}
+.mp-spk{display:inline-flex;align-items:center;color:#46dc82;animation:spkPulse .7s infinite;flex:none}
+.mp-spk .ic{margin:0}
+@keyframes spkPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.22)}}
+#mabar button.mp-mic.talking{background:#46dc82;color:#11213e;border-color:#fff6da}
+
+/* Guild & Trade side-cards */
+.g-colors{display:flex;gap:6px;margin:5px 0 8px}
+.g-colors button{
+  flex:1;height:30px;border-radius:7px;border:2.5px solid #0b142b;padding:0;box-shadow:0 2px 0 #080f22;cursor:pointer;
+}
+.g-colors button.on{border-color:#fff6da;outline:2px solid #ffcb54;outline-offset:-4px}
+.g-input-row{display:flex;gap:6px;margin:5px 0}
+.g-input-row input,.g-input-row select{
+  flex:1;min-width:0;padding:7px 8px;border-radius:7px;border:2px solid #3c5382;
+  background:#0a1328;color:#fff6da;font:700 13px/1.1 "Barlow Condensed",sans-serif;letter-spacing:.06em;
+}
+.g-btn{
+  flex:none;padding:7px 11px;border-radius:8px;border:2px solid #0b142b;
+  background:#f6372b;color:#fff6da;font:700 13px/1.1 "Barlow Condensed",sans-serif;
+  letter-spacing:.06em;box-shadow:0 3px 0 #080f22;cursor:pointer;
+}
+.g-btn.alt{background:#243861;border-color:#3c5382}
+.g-btn.ok{background:#1f9d58}
+.g-btn:hover{filter:brightness(1.12)}
+.g-badge-box{
+  background:#0a1328;border:2.5px solid #ffcb54;border-radius:9px;padding:8px 10px;margin:6px 0;
+}
+.g-badge-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.g-badge-name{font:700 18px/1.1 "Racing Sans One",sans-serif;letter-spacing:.04em}
+.g-badge-code{background:#11213e;border:1.5px solid #ffcb54;color:#ffcb54;padding:3px 7px;border-radius:6px;font-size:13px}
+.g-members{margin:6px 0 0;padding:0;list-style:none;font-size:12px;max-height:92px;overflow-y:auto;color:#d6e2fa}
+.g-members li{padding:2px 0;border-bottom:1px solid #22345a}
+.g-msg{font-size:12px;color:#ffcb54;margin-top:5px;min-height:14px}
+
+#tradeIncomingPopup{
+  position:fixed;left:50%;top:18%;transform:translateX(-50%);z-index:68;
+  width:min(330px,90vw);background:#11213e;color:#fff6da;
+  border:3px solid #ffcb54;border-radius:12px;padding:10px 12px;
+  box-shadow:0 8px 0 #080f22;
+}
+#tradeIncomingPopup h4{margin:0 0 6px;font:700 15px/1.1 "Racing Sans One",sans-serif;color:#ffcb54}
+#tradeIncomingPopup p{margin:0 0 8px;font-size:14px;line-height:1.25}
+#tradeIncomingPopup .row{display:flex;gap:8px}
+#tradeIncomingPopup .row button{flex:1;min-height:44px}
+
+/* Social Island Minimap + District Drawer + Mini Game HUD + Event Banner + Voice PTT */
+#socMinimapWrap{
+  position:fixed;left:3%;top:calc(3% + 44px);z-index:37;
+  display:flex;flex-direction:column;align-items:center;gap:4px;
+  pointer-events:auto;
+}
+#socMinimap{
+  position:relative!important;inset:auto!important;
+  width:136px;height:136px;border-radius:50%;
+  background:rgba(17,33,62,0.92);border:3px solid #ffcb54;
+  box-shadow:0 4px 0 #080f22;cursor:pointer;display:block;
+}
+#socMinimapLbl{
+  background:#11213ee8;color:#ffcb54;border:1.5px solid #ffcb54;border-radius:6px;
+  padding:2px 7px;font:700 11px/1 "Barlow Condensed",sans-serif;letter-spacing:.08em;
+  pointer-events:none;
+}
+
+#socDrawer{
+  position:fixed;right:3%;top:calc(3% + max(36px,6vmin) + 52px);z-index:44;
+  width:min(310px,86vw);background:rgba(17,33,62,0.97);color:#fff6da;
+  border:3px solid #fff6da;border-radius:12px;padding:8px 10px 10px;
+  box-shadow:0 6px 0 #080f22;pointer-events:auto;
+  max-height:calc(100dvh - 150px);overflow-y:auto;
+}
+#socDrawer .sd-sec{margin-bottom:8px}
+#socDrawer .sd-sec:last-child{margin-bottom:0}
+#socDrawer .sd-ttl{
+  font:700 11px/1 "Barlow Condensed",sans-serif;letter-spacing:.12em;color:#ffcb54;margin-bottom:5px;
+}
+#socDrawer .sd-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}
+#socDrawer .sd-grid button{
+  display:flex;align-items:center;justify-content:center;gap:4px;
+  min-height:44px;padding:6px 8px;border-radius:8px;
+  border:2px solid #3c5382;background:#1d2f54;color:#fff6da;
+  font:700 12px/1.1 "Barlow Condensed",sans-serif;letter-spacing:.06em;
+  box-shadow:0 3px 0 #080f22;cursor:pointer;
+}
+#socDrawer .sd-grid button:hover,#socDrawer .sd-grid button:active{background:#f6372b;border-color:#ffcb54}
+#socDrawer .sd-grid button.on{background:#ffcb54;color:#11213e;border-color:#0b142b}
+
+#socEventBanner{
+  position:fixed;left:50%;top:3%;transform:translateX(-50%) skewX(-8deg);z-index:38;
+  background:#f6372b;color:#fff6da;border:2.5px solid #ffcb54;border-radius:10px;
+  padding:5px 14px;box-shadow:0 4px 0 #080f22;text-align:center;
+  pointer-events:none;max-width:min(440px,50vw);
+}
+#socEventBanner>*{transform:skewX(8deg)}
+#socEventBanner strong{display:block;font:700 15px/1.05 "Racing Sans One",sans-serif;color:#ffcb54;-webkit-text-stroke:0;text-shadow:none}
+#socEventBanner small{display:block;font-size:12px;color:#fff6da;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+#socMgHud{
+  position:fixed;left:50%;top:calc(3% + 50px);transform:translateX(-50%);z-index:39;
+  display:flex;align-items:center;gap:8px;
+  background:#11213ef2;color:#fff6da;border:2.5px solid #21e6e3;border-radius:10px;
+  padding:5px 10px;box-shadow:0 4px 0 #080f22;pointer-events:auto;
+}
+#socMgHud .mg-txt{font:700 14px/1.15 "Barlow Condensed",sans-serif;letter-spacing:.05em;white-space:nowrap}
+#socMgHud .mg-txt b{color:#ffcb54}
+#socMgStopBtn{
+  padding:5px 10px;border-radius:7px;border:2px solid #0b142b;
+  background:#f6372b;color:#fff6da;font:700 12px/1 "Barlow Condensed",sans-serif;
+  box-shadow:none;cursor:pointer;min-height:36px;
+}
+
+/* Pancing Koi Timing Bar */
+#socFishBar{
+  position:fixed;left:50%;bottom:74px;transform:translateX(-50%);z-index:43;
+  width:min(340px,54vw);background:#11213ef5;color:#fff6da;
+  border:3px solid #21e6e3;border-radius:12px;padding:8px 10px;
+  box-shadow:0 5px 0 #080f22;pointer-events:auto;text-align:center;
+}
+#socFishTrack{
+  position:relative;height:20px;background:#0a1328;border:2px solid #fff6da;
+  border-radius:8px;overflow:hidden;margin:6px 0 8px;
+}
+#socFishZone{position:absolute;top:0;bottom:0;background:#ffcb54;border-left:2px solid #fff6da;border-right:2px solid #fff6da}
+#socFishCursor{
+  position:absolute;top:-2px;bottom:-2px;width:8px;margin-left:-4px;
+  background:#f6372b;border:2px solid #fff6da;border-radius:3px;
+}
+#socFishPullBtn{
+  width:100%;min-height:48px;border-radius:9px;border:2.5px solid #0b142b;
+  background:#f6372b;color:#fff6da;font:700 17px/1 "Racing Sans One",sans-serif;
+  box-shadow:0 4px 0 #080f22;cursor:pointer;
+}
+#socFishPullBtn:active{background:#ffcb54;color:#11213e}
+#socFishMsg{font-size:12px;color:#a8fffd;letter-spacing:.05em}
+
+/* Voice PTT Button in Social Island HUD */
+#socMicBtn{
+  pointer-events:auto;display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  width:68px;height:68px;border-radius:50%;padding:4px;
+  background:#162444ee;color:#fff6da;border:2.5px solid #fff6da;
+  box-shadow:0 4px 0 #080f22;font:700 11px/1 "Barlow Condensed",sans-serif;
+  letter-spacing:.05em;cursor:pointer;
+}
+#socMicBtn.talking{background:#46dc82;color:#11213e;border-color:#ffcb54;transform:scale(1.06)}
+#socMicBtn.solo-off{opacity:.65;border-color:#7c8fb5}
+#socMicBtn .ic{margin:0}
+#socPadRight{display:flex;align-items:flex-end;gap:10px}
+
+/* Split Time Checkpoint Badge saat balapan */
+#splitBadge{
+  position:absolute;left:50%;top:18.5%;transform:translateX(-50%) skew(-8deg);z-index:16;
+  background:#11213ef0;color:#fff6da;border:2.5px solid #ffcb54;
+  padding:4px 12px;box-shadow:0 4px 0 #080f22;pointer-events:none;
+  font:700 15px/1.1 "Barlow Condensed",sans-serif;letter-spacing:.06em;white-space:nowrap;
+}
+#splitBadge.fast{border-color:#46dc82;color:#7dffb0}
+#splitBadge.slow{border-color:#ff6b5c;color:#ffaba3}
+
+/* Info strip singkat Social Island di menu utama */
+#socialMenuHint{
+  display:inline-block;margin-top:6px;padding:3px 10px;border-radius:8px;
+  background:#11213ee0;color:#a8fffd;border:1.5px solid #21e6e3;
+  font-size:clamp(10px,2.3cqw,14px);letter-spacing:.05em;
+}
+
+body.photo-mode #socMinimapWrap,
+body.photo-mode #socDrawer,
+body.photo-mode #socEventBanner,
+body.photo-mode #socMgHud,
+body.photo-mode #socFishBar,
+body.photo-mode #socMicBtn{display:none!important}
+
+@media (pointer: coarse), (max-width: 950px) {
+  #socMinimapWrap{left:var(--safe-l,10px);top:calc(var(--safe-t,8px) + 34px)}
+  #socMinimap{width:88px;height:88px;border-width:2px}
+  #socMinimapLbl{font-size:9px;padding:1px 5px}
+  #socDrawer{
+    right:var(--safe-r,10px);top:calc(var(--safe-t,8px) + var(--top-btn,52px) + 68px);
+    width:min(280px,62vw);max-height:calc(100dvh - 140px);padding:6px 8px 8px;
+  }
+  #socDrawer .sd-grid button{min-height:56px;font-size:12px}
+  #socEventBanner{
+    top:var(--safe-t,8px);max-width:44vw;padding:3px 9px;border-width:2px;
+  }
+  #socEventBanner strong{font-size:12px}
+  #socEventBanner small{font-size:10px}
+  #socMgHud{top:calc(var(--safe-t,8px) + 42px);padding:4px 8px;gap:6px}
+  #socMgHud .mg-txt{font-size:12px}
+  #socMgStopBtn{min-height:42px;padding:4px 9px}
+  #socFishBar{bottom:84px;width:min(255px,44vw);padding:6px 8px}
+  #socFishPullBtn{min-height:56px;font-size:15px}
+  #socMicBtn{width:64px;height:64px;font-size:10px}
+  #socPadRight{gap:8px;align-items:center}
+  #splitBadge{top:calc(var(--safe-t,8px) + var(--top-btn,52px) + 30px);font-size:12px;padding:3px 9px}
+}
+@media (min-width: 2400px) and (pointer: fine) {
+  #socMinimap{width:230px;height:230px;border-width:5px}
+  #socMinimapLbl{font-size:20px;padding:4px 12px}
+  #socEventBanner strong{font-size:28px}
+  #socEventBanner small{font-size:22px}
+  #socMicBtn{width:110px;height:110px;font-size:20px;border-width:4px}
+}
 `;
 document.head.append(css);
 
@@ -950,6 +1198,7 @@ menuTools.innerHTML = `
 <div id="walletPill" title="Total Koin">${svgIcon("coin", 15)}<span id="walletVal">0</span></div>
 <button id="garasiBtn" type="button" aria-label="Garasi skin dan emot">${svgIcon("wrench", 14)}<span>GARASI</span></button>
 <button id="dailyBtn" type="button" aria-label="Hadiah harian koin">${svgIcon("gift", 14)}<span>HADIAH</span><i class="dot" id="dailyDot" hidden></i></button>
+<button id="guildBtn" type="button" aria-label="Guild pemain">${svgIcon("guild", 14)}<span>GUILD</span></button>
 <button id="rankBtn" type="button" aria-label="Rank global">${svgIcon("trophy", 14)}<span>RANK</span></button>`;
 document.body.append(menuTools);
 
@@ -1043,14 +1292,98 @@ volPop.innerHTML = `
 <button id="volMuteBtn" type="button">SUARA AKTIF — KLIK MUTE</button>`;
 document.body.append(volPop);
 
+// ---------- Guild Panel ----------
+const guildPanel = document.createElement("section");
+guildPanel.id = "guildPanel";
+guildPanel.className = "side-card";
+guildPanel.hidden = true;
+guildPanel.setAttribute("aria-label", "Guild");
+guildPanel.innerHTML = `
+<div class="g-head">
+  <h3>${svgIcon("guild", 15)}GUILD SORA RUSH</h3>
+  <button id="guildClose" class="card-close" type="button" aria-label="Tutup guild">${svgIcon("close", 15)}</button>
+</div>
+<div id="guildCurrent" hidden>
+  <div class="g-badge-box" id="guildBadgeBox">
+    <div class="g-badge-head">
+      <span class="g-badge-name" id="guildCurName"></span>
+      <span class="g-badge-code" id="guildCurCode"></span>
+    </div>
+    <ul class="g-members" id="guildMembers"></ul>
+  </div>
+  <div class="g-input-row">
+    <button id="guildCopyBtn" class="g-btn alt" type="button">${svgIcon("copy", 13)}SALIN KODE</button>
+    <button id="guildLeaveBtn" class="g-btn" type="button">KELUAR GUILD</button>
+  </div>
+</div>
+<div id="guildSetup">
+  <div style="font-size:11px;letter-spacing:.1em;color:#ffcb54;margin-bottom:3px">BUAT GUILD BARU</div>
+  <div class="g-input-row">
+    <input id="guildNameInput" maxlength="16" placeholder="NAMA GUILD" autocomplete="off">
+  </div>
+  <div class="g-colors" id="guildColorPick"></div>
+  <button id="guildCreateBtn" class="g-btn" style="width:100%" type="button">BUAT GUILD</button>
+  <div style="font-size:11px;letter-spacing:.1em;color:#ffcb54;margin:10px 0 3px">GABUNG PAKAI KODE GUILD</div>
+  <div class="g-input-row">
+    <input id="guildJoinInput" maxlength="6" placeholder="KODE (MIS. G4K9M)" autocomplete="off">
+    <button id="guildJoinBtn" class="g-btn ok" type="button">GABUNG</button>
+  </div>
+</div>
+<div class="g-msg" id="guildMsg"></div>`;
+document.body.append(guildPanel);
+
+// ---------- Trade Panel & Incoming Popup ----------
+const tradePanel = document.createElement("section");
+tradePanel.id = "tradePanel";
+tradePanel.className = "side-card";
+tradePanel.hidden = true;
+tradePanel.setAttribute("aria-label", "Trade antar pemain");
+tradePanel.innerHTML = `
+<div class="g-head">
+  <h3>${svgIcon("trade", 15)}TRADE TEMAN</h3>
+  <span class="head-coin" id="tradeCoins">${svgIcon("coin", 14)}<span>0</span></span>
+  <button id="tradeClose" class="card-close" type="button" aria-label="Tutup trade">${svgIcon("close", 15)}</button>
+</div>
+<div id="tradeEmpty" style="font-size:13px;color:#b8c7e6;padding:8px 0">Masuk room mabar bareng teman dulu untuk trade koin / skin!</div>
+<div id="tradeForm" hidden>
+  <div style="font-size:11px;letter-spacing:.1em;color:#ffcb54;margin-bottom:3px">PILIH TEMAN ONLINE</div>
+  <div class="g-input-row"><select id="tradePeerSel"></select></div>
+  <div style="font-size:11px;letter-spacing:.1em;color:#ffcb54;margin:6px 0 3px">TAWARKAN KOIN / SKIN MILIKMU</div>
+  <div class="g-input-row">
+    <input id="tradeCoinInput" type="number" min="0" max="99999" value="25" placeholder="Koin ditawarkan">
+    <select id="tradeSkinSel"></select>
+  </div>
+  <div style="font-size:11px;letter-spacing:.1em;color:#ffcb54;margin:6px 0 3px">MINTA KOIN BALIK (OPSIONAL)</div>
+  <div class="g-input-row">
+    <input id="tradeWantCoins" type="number" min="0" max="99999" value="0" placeholder="0 (hadiah)">
+  </div>
+  <button id="tradeSendBtn" class="g-btn ok" style="width:100%;margin-top:4px" type="button">KIRIM TAWARAN TRADE</button>
+  <div class="g-msg" id="tradePendingInfo"></div>
+</div>`;
+document.body.append(tradePanel);
+
+const tradePopup = document.createElement("div");
+tradePopup.id = "tradeIncomingPopup";
+tradePopup.hidden = true;
+tradePopup.innerHTML = `
+<h4>${svgIcon("trade", 15)}TAWARAN TRADE MASUK!</h4>
+<p id="tradePopText"></p>
+<div class="row">
+  <button id="tradeAcceptBtn" class="g-btn ok" type="button">TERIMA</button>
+  <button id="tradeRejectBtn" class="g-btn" type="button">TOLAK</button>
+</div>`;
+document.body.append(tradePopup);
+
 export function closeGarasi() {
   garasiPanel.hidden = true;
 }
-export function closeOtherMenuPanels(keep?: "garasi" | "daily" | "rank" | "mabar" | "vol") {
+export function closeOtherMenuPanels(keep?: "garasi" | "daily" | "rank" | "mabar" | "vol" | "guild" | "trade") {
   if (keep !== "garasi") garasiPanel.hidden = true;
   if (keep !== "daily") dailyPanel.hidden = true;
   if (keep !== "rank") rankPanel.hidden = true;
   if (keep !== "vol") volPop.hidden = true;
+  if (keep !== "guild") guildPanel.hidden = true;
+  if (keep !== "trade") tradePanel.hidden = true;
   if (keep !== "mabar") hooks?.onGarasiOpen?.();
 }
 
@@ -1284,8 +1617,106 @@ export function syncWalletUi() {
   if (gc) gc.textContent = String(c);
   const dc = document.querySelector("#dailyCoins span");
   if (dc) dc.textContent = String(c);
+  const tc = document.querySelector("#tradeCoins span");
+  if (tc) tc.textContent = String(c);
   renderBuyBar();
   renderDaily();
+}
+
+// ---------- Guild UI Logic ----------
+let selectedGuildColor: string = GUILD_COLORS[0].hex;
+function renderGuildPanel() {
+  const g = getMyGuild();
+  const cur = document.getElementById("guildCurrent")!;
+  const setup = document.getElementById("guildSetup")!;
+  cur.hidden = !g;
+  setup.hidden = !!g;
+  if (g) {
+    const box = document.getElementById("guildBadgeBox")!;
+    box.style.borderColor = g.color;
+    const nm = document.getElementById("guildCurName")!;
+    nm.textContent = g.name;
+    nm.style.color = g.color;
+    document.getElementById("guildCurCode")!.textContent = "KODE: " + g.code;
+    document.getElementById("guildMembers")!.innerHTML = g.members
+      .map((m) => `<li>★ ${esc(m.name)}</li>`)
+      .join("");
+  }
+}
+
+export function openGuildPanel() {
+  closeOtherMenuPanels("guild");
+  guildPanel.hidden = false;
+  document.getElementById("guildMsg")!.textContent = "";
+  renderGuildPanel();
+}
+
+// ---------- Trade UI Logic ----------
+function describeSkin(kind: "" | "char" | "veh", id: number) {
+  if (kind === "char") return `Skin Karakter ${charSkins[id]?.name || "#" + id}`;
+  if (kind === "veh") return `Kendaraan ${vehSkins[id]?.name || "#" + id}`;
+  return "";
+}
+
+export function refreshTradeUi() {
+  const peers = hooks?.getOnlinePeers?.() || [];
+  const pending = hooks?.getPendingTrades?.() || { incoming: null, outgoing: null };
+
+  // Incoming popup
+  if (pending.incoming) {
+    const tr = pending.incoming;
+    tradePopup.hidden = false;
+    const giveParts: string[] = [];
+    if (tr.coins > 0) giveParts.push(`${tr.coins} KOIN`);
+    if (tr.skinKind) giveParts.push(describeSkin(tr.skinKind, tr.skinId));
+    const askTxt = tr.wantCoins > 0 ? ` (minta ${tr.wantCoins} koin balik)` : " (hadiah gratis)";
+    document.getElementById("tradePopText")!.textContent =
+      `${tr.fromName} menawarkan: ${giveParts.join(" + ")}${askTxt}`;
+  } else {
+    tradePopup.hidden = true;
+  }
+
+  // Trade form inside panel
+  const empty = document.getElementById("tradeEmpty")!;
+  const form = document.getElementById("tradeForm")!;
+  if (!peers.length) {
+    empty.hidden = false;
+    form.hidden = true;
+    return;
+  }
+  empty.hidden = true;
+  form.hidden = false;
+  const sel = document.getElementById("tradePeerSel") as HTMLSelectElement;
+  const prevPeer = sel.value;
+  sel.innerHTML = peers
+    .map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`)
+    .join("");
+  if (peers.some((p) => p.id === prevPeer)) sel.value = prevPeer;
+
+  const skinSel = document.getElementById("tradeSkinSel") as HTMLSelectElement;
+  const prevSkin = skinSel.value;
+  const un = getUnlockedSkins();
+  const opts = ['<option value="">Tanpa Skin</option>'];
+  for (const ci of un.char) {
+    if (charPrice(ci) > 0) opts.push(`<option value="char:${ci}">KAR: ${esc(charSkins[ci].name)}</option>`);
+  }
+  for (const vi of un.veh) {
+    if (vehPrice(vi) > 0) opts.push(`<option value="veh:${vi}">KEND: ${esc(vehSkins[vi].name)}</option>`);
+  }
+  skinSel.innerHTML = opts.join("");
+  if (prevSkin && skinSel.querySelector(`option[value="${prevSkin}"]`)) skinSel.value = prevSkin;
+
+  const pInfo = document.getElementById("tradePendingInfo")!;
+  pInfo.textContent = pending.outgoing
+    ? `Menunggu jawaban ${pending.outgoing.toName}…`
+    : "";
+}
+
+export function openTradePanel() {
+  closeOtherMenuPanels("trade");
+  tradePanel.hidden = false;
+  syncWalletUi();
+  refreshTradeUi();
 }
 
 // Semua bar emot, swatch & filter bisa digeser: sentuh (pan-x), roda mouse, seret mouse.
@@ -1525,6 +1956,116 @@ export function initExtras(h: Hooks) {
     renderChars();
     renderVehs();
   });
+
+  // Guild panel wiring
+  const gColors = document.getElementById("guildColorPick")!;
+  gColors.innerHTML = GUILD_COLORS.map(
+    (c, idx) =>
+      `<button type="button" data-gcol="${c.hex}" style="background:${c.hex}" title="${c.label}" class="${idx === 0 ? "on" : ""}"></button>`,
+  ).join("");
+  gColors.querySelectorAll<HTMLButtonElement>("button").forEach((b) => {
+    b.onclick = () => {
+      selectedGuildColor = b.dataset.gcol!;
+      gColors.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    };
+  });
+  document.getElementById("guildBtn")!.onclick = () => {
+    R.audio();
+    const opening = guildPanel.hidden;
+    if (opening) openGuildPanel();
+    else guildPanel.hidden = true;
+    cue("click");
+  };
+  document.getElementById("guildClose")!.onclick = () => {
+    guildPanel.hidden = true;
+  };
+  document.getElementById("guildCreateBtn")!.onclick = async () => {
+    R.audio();
+    const inp = document.getElementById("guildNameInput") as HTMLInputElement;
+    const msgEl = document.getElementById("guildMsg")!;
+    msgEl.textContent = "Membuat guild…";
+    const res = await createGuild(inp.value, selectedGuildColor);
+    if (res.ok && res.guild) {
+      msgEl.textContent = `Guild ${res.guild.name} dibuat! Kode: ${res.guild.code}`;
+      toast(`GUILD DIBUAT: ${res.guild.name} (${res.guild.code})`);
+      renderGuildPanel();
+      hooks?.onGuildUpdate?.();
+      cue("buy");
+    } else {
+      msgEl.textContent = res.msg || "Gagal membuat guild";
+      cue("bump");
+    }
+  };
+  document.getElementById("guildJoinBtn")!.onclick = async () => {
+    R.audio();
+    const inp = document.getElementById("guildJoinInput") as HTMLInputElement;
+    const msgEl = document.getElementById("guildMsg")!;
+    msgEl.textContent = "Mencari guild…";
+    const res = await joinGuild(inp.value);
+    if (res.ok && res.guild) {
+      msgEl.textContent = `Berhasil gabung ${res.guild.name}!`;
+      toast(`GABUNG GUILD: ${res.guild.name}!`);
+      renderGuildPanel();
+      hooks?.onGuildUpdate?.();
+      cue("pickup");
+    } else {
+      msgEl.textContent = res.msg || "Kode guild tidak ditemukan";
+      cue("bump");
+    }
+  };
+  document.getElementById("guildCopyBtn")!.onclick = async () => {
+    const g = getMyGuild();
+    if (!g) return;
+    try {
+      await navigator.clipboard.writeText(g.code);
+      toast("Kode guild disalin: " + g.code);
+    } catch {
+      toast("Kode guild: " + g.code);
+    }
+  };
+  document.getElementById("guildLeaveBtn")!.onclick = async () => {
+    R.audio();
+    await leaveGuild();
+    renderGuildPanel();
+    hooks?.onGuildUpdate?.();
+    toast("Keluar dari guild.");
+  };
+  onGuildChange(() => {
+    renderGuildPanel();
+    hooks?.onGuildUpdate?.();
+  });
+
+  // Trade panel wiring
+  document.getElementById("tradeClose")!.onclick = () => {
+    tradePanel.hidden = true;
+  };
+  document.getElementById("tradeSendBtn")!.onclick = () => {
+    R.audio();
+    const to = (document.getElementById("tradePeerSel") as HTMLSelectElement).value;
+    const coins = Math.max(0, Math.floor(Number((document.getElementById("tradeCoinInput") as HTMLInputElement).value) || 0));
+    const wantCoins = Math.max(0, Math.floor(Number((document.getElementById("tradeWantCoins") as HTMLInputElement).value) || 0));
+    const skinRaw = (document.getElementById("tradeSkinSel") as HTMLSelectElement).value;
+    let skinKind: "" | "char" | "veh" = "";
+    let skinId = -1;
+    if (skinRaw.includes(":")) {
+      const [k, idStr] = skinRaw.split(":");
+      if (k === "char" || k === "veh") {
+        skinKind = k;
+        skinId = Number(idStr) | 0;
+      }
+    }
+    hooks?.onSendTrade?.({ to, coins, skinKind, skinId, wantCoins });
+  };
+  document.getElementById("tradeAcceptBtn")!.onclick = () => {
+    const inc = hooks?.getPendingTrades?.().incoming;
+    if (inc) hooks?.onRespondTrade?.(inc.id, true);
+  };
+  document.getElementById("tradeRejectBtn")!.onclick = () => {
+    const inc = hooks?.getPendingTrades?.().incoming;
+    if (inc) hooks?.onRespondTrade?.(inc.id, false);
+  };
+  window.addEventListener("sora:openTrade", () => openTradePanel());
+
   syncWalletUi();
   syncVolumeUi();
 }
@@ -1544,6 +2085,10 @@ export function extrasTick() {
   if (!menu) {
     garasiPanel.hidden = true;
     dailyPanel.hidden = true;
-    if (!social) rankPanel.hidden = true;
+    if (!social) {
+      rankPanel.hidden = true;
+      guildPanel.hidden = true;
+      tradePanel.hidden = true;
+    }
   }
 }

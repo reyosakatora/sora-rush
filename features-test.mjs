@@ -213,7 +213,8 @@ const hutanUnlocked = await p.getAttribute("#swChar button:nth-child(5)", "data-
 ok("Beli skin HUTAN (60 koin) sukses & terpasang", hutanUnlocked === "1" && coinsAfterBuy === coinsAfterDaily - 60, `sisa ${coinsAfterBuy} koin`);
 await p.click("#garasiClose");
 
-// 2c. Volume & Musik prosedural
+// 2c. Volume & Musik prosedural (phone: tombol volume di menu ...)
+if (!(await p.locator("#volBtn").isVisible())) await p.click("#topMoreBtn");
 await p.click("#volBtn");
 await p.waitForSelector("#volPop:not([hidden])");
 const trackTitle = await p.textContent("#volTrack");
