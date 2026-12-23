@@ -2,9 +2,33 @@ import { hazardCost, resolveHazard } from "./hazards";
 import { CatmullRomCurve3, Vector3 } from "three";
 import { unlock as audio, setMuted, cue } from "./audio";
 import { track, select, course } from "./courses";
+import { boss, resetBoss, stepBoss, applyBossDamage } from "./boss";
 
 export { audio };
+export type GameMode = "race" | "boss" | "team2" | "team4" | "tourney" | "social";
+export let gameMode: GameMode = "race";
+export const MAX_RACERS = 8;
+export const slotTeams: number[] = [0, 1, 0, 1, 0, 1, 0, 1]; // 0 = Merah, 1 = Biru
+let bossHitHook: ((dmg: number) => void) | null = null;
+export function setBossHitHook(fn: ((dmg: number) => void) | null) {
+  bossHitHook = fn;
+}
+export function setGameMode(m: GameMode) {
+  gameMode = m;
+}
+export function isTeamMode() {
+  return gameMode === "team2" || gameMode === "team4";
+}
+export function isSocialMode() {
+  return gameMode === "social";
+}
 export const keys = new Set<string>();
+export let analogSteer = 0;
+export let analogActive = false;
+export function setAnalogSteer(val: number, active: boolean) {
+  analogSteer = active ? Math.max(-1, Math.min(1, val)) : 0;
+  analogActive = active;
+}
 const HZ = 60,
   h = 1 / HZ;
 let length = track.length;
@@ -43,9 +67,10 @@ function sampleBend() {
 let bend = sampleBend();
 
 function rider(i: number) {
-  const x = [0, -3.4, 3.4, -2.15, 2.15, 0][i];
+  const x = [0, -3.4, 3.4, -2.15, 2.15, 0, -3.4, 3.4][i] ?? 0;
   return {
     i,
+    team: slotTeams[i] ?? (i % 2),
     d: Math.ceil(i / 2) * 5,
     v: 0,
     x,
@@ -63,10 +88,18 @@ function rider(i: number) {
     magnet: 0,
     coins: 0,
     rocket: 0,
+    rocketBoom: 0,
+    rocketTargetD: 0,
+    rocketTargetX: 0,
     slow: 0,
     vortex: 0,
     pickup: 0,
     impact: 0,
+    hitFlash: 0,
+    shieldDeflect: 0,
+    driftCombo: 0,
+    driftComboTimer: 0,
+    driftScore: 0,
     immune: 0,
     itemDelay: 0,
     contactDelay: 0,
@@ -79,6 +112,11 @@ function rider(i: number) {
 type Racer = ReturnType<typeof rider>;
 export const racers = Array.from({ length: 6 }, (_, i) => rider(i));
 export const player = racers[0];
+export function setRacerCount(n: number) {
+  const count = Math.max(2, Math.min(MAX_RACERS, n | 0));
+  if (racers.length > count) racers.length = count;
+  while (racers.length < count) racers.push(rider(racers.length));
+}
 // Slots driven by remote humans (mabar). Their state arrives over network;
 // local AI/physics must not advance them.
 export const remoteSlots = new Set<number>();
@@ -104,7 +142,7 @@ let ticks = 0,
   previousLap = 0,
   braking = false,
   messagePriority = 0;
-const recordKey = () => ["kazeBest","senjaBest","neonBest","snowBest"][course] ?? "kazeBest";
+const recordKey = () => ["kazeBest","senjaBest","neonBest","snowBest","fujiBest"][course] ?? "kazeBest";
 export function switchTrack(index: number) {
   if (state !== "menu") return;
   select(index);
@@ -130,8 +168,14 @@ export function mute() {
   sound = !sound;
   setMuted(!sound);
 }
-export function start() {
+export function start(opts?: { bossMaxHp?: number; remoteBoss?: boolean }) {
   keys.clear();
+  analogSteer = 0;
+  analogActive = false;
+  if (gameMode === "social") {
+    startSocial();
+    return;
+  }
   ticks = -3 * HZ;
   timer = -3;
   previousLap = 0;
@@ -142,10 +186,34 @@ export function start() {
   notice.text = "";
   state = "race";
   for (const a of racers) Object.assign(a, rider(a.i));
+  resetBoss(
+    gameMode === "boss",
+    opts?.bossMaxHp ?? 500,
+    !!opts?.remoteBoss,
+  );
   cue("start");
+}
+export function startSocial() {
+  keys.clear();
+  analogSteer = 0;
+  analogActive = false;
+  ticks = 0;
+  timer = 0;
+  previousLap = 0;
+  lapTimes.length = 0;
+  braking = newRecord = false;
+  collectedCoins.clear();
+  notice.left = 0;
+  notice.text = "";
+  gameMode = "social";
+  state = "social";
+  resetBoss(false);
+  cue("click");
 }
 export function pause() {
   keys.clear();
+  analogSteer = 0;
+  analogActive = false;
   if (state === "race") {
     state = "paused";
     player.drift = player.driftTurn = 0;
@@ -160,7 +228,10 @@ export function pause() {
 export function home() {
   state = "menu";
   keys.clear();
+  analogSteer = 0;
+  analogActive = false;
   notice.left = 0;
+  resetBoss(false);
 }
 
 // A photo finish uses the fractional time at the line. A stopped clock
@@ -168,6 +239,26 @@ export function home() {
 export const order = () =>
   [...racers].sort((a, b) => b.d - a.d || a.finished - b.finished || a.i - b.i);
 export const place = () => order().indexOf(player) + 1;
+
+export function pointsForPlace(pos: number, total = racers.length) {
+  const table4 = [10, 6, 4, 2];
+  const table8 = [10, 8, 6, 5, 4, 3, 2, 1];
+  const arr = total <= 4 ? table4 : table8;
+  return arr[Math.max(0, Math.min(arr.length - 1, pos - 1))] ?? 1;
+}
+
+export function teamScores() {
+  let red = 0,
+    blue = 0;
+  const ord = order();
+  ord.forEach((r, idx) => {
+    const pts = pointsForPlace(idx + 1, ord.length);
+    if (r.team === 0) red += pts;
+    else blue += pts;
+  });
+  const winner: 0 | 1 | -1 = red > blue ? 0 : blue > red ? 1 : -1;
+  return { red, blue, winner };
+}
 
 function boost(a: Racer, duration: number) {
   a.turbo = Math.max(a.turbo, duration);
@@ -196,22 +287,53 @@ export function use(a = player) {
     }
   } else if (a.item === "ROKET") {
     a.rocket = 0.85;
-    // Homing: nearest racer ahead within 130m.
+    a.rocketBoom = 0.9;
+    if (gameMode === "boss" && boss.active && !boss.defeated) {
+      a.rocketTargetD = boss.d;
+      a.rocketTargetX = boss.x;
+      // Mode Boss Naga: roket langsung menghantam Boss Naga!
+      if (!a.i) {
+        const dmg = 100;
+        if (boss.authoritativeRemote && bossHitHook) {
+          bossHitHook(dmg);
+          boss.damageDealt += dmg;
+          boss.rocketsHit += 1;
+          boss.hitFlash = 1;
+        } else {
+          const slain = applyBossDamage(dmg, true);
+          bossHitHook?.(dmg);
+          if (slain) announce("BOSS NAGA KALAH!", 1.8, 4);
+        }
+        cue("bossHit");
+        if (!boss.defeated) announce("ROKET HANTAM NAGA! -" + dmg, 1.0, 3);
+      } else if (!remoteSlots.has(a.i)) {
+        // AI ikut bantu serang sedikit di solo boss
+        if (!boss.authoritativeRemote) applyBossDamage(35, false);
+      }
+      a.item = "";
+      return;
+    }
+    // Homing: nearest opponent ahead within 130m (skip rekan setim di mode Tim).
     let target: Racer | null = null;
     for (const b of racers) {
       if (b === a || b.finished) continue;
+      if (isTeamMode() && b.team === a.team) continue;
       const gap = b.d - a.d;
       if (gap > 2 && gap < 130 && (!target || gap < target.d - a.d)) target = b;
     }
+    a.rocketTargetD = target ? target.d : a.d + 46;
+    a.rocketTargetX = target ? target.x : a.x;
     if (!a.i) cue("vortex");
     if (target && !remoteSlots.has(target.i)) {
       if (target.shield > 0) {
+        target.shieldDeflect = 1;
         if (!target.i) { cue("block"); announce("TERTANGKIS!", 0.8, 2); }
         if (!a.i) announce("ROKET DITANGKIS", 0.9, 2);
       } else if (target.immune <= 0) {
         target.slow = 1.6;
         target.immune = 3.4;
         target.impact = 1;
+        target.hitFlash = 1;
         target.v *= 0.72;
         if (!target.i) { cue("hit"); announce("KENA ROKET!", 0.95, 2); }
         if (!a.i) announce("ROKET KENA!", 0.95, 2);
@@ -222,6 +344,7 @@ export function use(a = player) {
     let hits = 0;
     for (const b of racers) {
       if (b === a || b.finished || remoteSlots.has(b.i) || Math.abs(a.d - b.d) > 100) continue;
+      if (isTeamMode() && b.team === a.team) continue;
       if (b.shield > 0) {
         if (!b.i) {
           cue("block");
@@ -282,17 +405,22 @@ function chooseLane(a: Racer) {
 function collect(a: Racer) {
   if (a.item) return;
   const roll = Math.random();
-  const trailing = racers.some((b) => b.d > a.d + 22);
-  a.item =
-    roll < (trailing ? 0.34 : 0.24)
-      ? "TURBO"
-      : roll < 0.48
-        ? "PERISAI"
-        : roll < 0.66
-          ? "PUSARAN"
-          : roll < 0.84
-            ? "ROKET"
-            : "MAGNET";
+  if (gameMode === "boss") {
+    // Mode Boss Naga: pasokan roket berlimpah agar bisa kalahkan naga!
+    a.item = roll < 0.56 ? "ROKET" : roll < 0.8 ? "PERISAI" : "TURBO";
+  } else {
+    const trailing = racers.some((b) => b.d > a.d + 22);
+    a.item =
+      roll < (trailing ? 0.34 : 0.24)
+        ? "TURBO"
+        : roll < 0.48
+          ? "PERISAI"
+          : roll < 0.66
+            ? "PUSARAN"
+            : roll < 0.84
+              ? "ROKET"
+              : "MAGNET";
+  }
   a.pickup = 1;
   a.itemDelay = 0.4 + a.i * 0.29 + Math.random() * 0.35;
   if (!a.i) {
@@ -304,8 +432,13 @@ function collect(a: Racer) {
 function steering(a: Racer, turn: number, brake: boolean) {
   const human = a === player;
   if (!human && (ticks + a.i * 3) % 8 === 0) chooseLane(a);
+  const keyDir = Number(keys.has("KeyD")) - Number(keys.has("KeyA"));
   const dir = human
-    ? Number(keys.has("KeyD")) - Number(keys.has("KeyA"))
+    ? keyDir !== 0
+      ? keyDir
+      : analogActive
+        ? clamp(analogSteer, -1, 1)
+        : 0
     : clamp((a.target - a.x) * 0.7 + turn * 1.7, -1, 1);
   a.steer += (dir - a.steer) * (a.jump ? 0.13 : 0.25);
 
@@ -314,7 +447,16 @@ function steering(a: Racer, turn: number, brake: boolean) {
       if (!brake && !a.jump && a.drift >= 0.45) {
         const perfect = a.driftTurn >= 0.3;
         boost(a, perfect ? 1.65 : 1.12);
-        announce(perfect ? "DRIFT SEMPURNA!" : "DRIFT TURBO!", 0.86);
+        a.driftCombo = a.driftComboTimer > 0 ? Math.min(9, a.driftCombo + 1) : 1;
+        a.driftComboTimer = 4.6;
+        const pts = (perfect ? 30 : 20) * a.driftCombo;
+        a.driftScore += pts;
+        announce(
+          a.driftCombo > 1
+            ? `${perfect ? "DRIFT SEMPURNA" : "DRIFT TURBO"} ×${a.driftCombo} +${pts}`
+            : `${perfect ? "DRIFT SEMPURNA!" : "DRIFT TURBO!"} +${pts}`,
+          0.95,
+        );
       }
       a.drift = a.driftTurn = 0;
     } else if (dir && a.v > 18 && a.x * dir < limit - 0.1) {
@@ -465,13 +607,18 @@ function advance(a: Racer) {
     "shield",
     "magnet",
     "rocket",
+    "rocketBoom",
+    "driftComboTimer",
     "immune",
     "contactDelay",
     "itemDelay",
   ] as const)
     a[k] = Math.max(0, a[k] - h);
+  if (a.driftComboTimer <= 0) a.driftCombo = 0;
   a.land = Math.max(0, a.land - h * 2.8);
   a.impact = Math.max(0, a.impact - h * 3.6);
+  a.hitFlash = Math.max(0, a.hitFlash - h * 3.2);
+  a.shieldDeflect = Math.max(0, a.shieldDeflect - h * 3.0);
   a.pickup = Math.max(0, a.pickup - h * 2.5);
   a.vortex = Math.max(0, a.vortex - h * 1.4);
   if (
@@ -531,10 +678,11 @@ function advance(a: Racer) {
         a.coins++;
         if (a === player) {
           collectedCoins.add(key);
+          cue("coin");
           if (a.coins % 5 === 0) {
             boost(a, 0.55);
             announce("KOIN ×" + a.coins + " TURBO!", 0.8);
-          } else announce("🪙 " + a.coins, 0.45);
+          } else announce("KOIN " + a.coins, 0.45);
         }
       }
     }
@@ -546,17 +694,19 @@ function advance(a: Racer) {
     }
 
   const result = resolveHazard(a, oldX, move, timer);
+  if (result === "block") a.shieldDeflect = 1;
+  else if (result) a.hitFlash = 1;
   if (human && result) {
     cue(result === "block" ? "block" : "hit");
-    announce(
-      result === "block"
-        ? "TERTANGKIS!"
-        : result === "wind"
-          ? "ANGIN KENCANG!"
-          : "TERBENTUR!",
-      0.8,
-      2,
-    );
+    const msgMap: Record<string, string> = {
+      block: "TERTANGKIS!",
+      wind: "ANGIN KENCANG!",
+      ice: "TERPELESET ES!",
+      fire: "TERBAKAR!",
+      hammer: "TERHANTAM PALU!",
+      laser: "KENA LASER!",
+    };
+    announce(msgMap[result] || "TERBENTUR!", 0.85, 2);
   }
   a.d += move;
   const checkpoint = ((a.cp + 1) * length) / 4;
@@ -567,8 +717,10 @@ function advance(a: Racer) {
 }
 
 // A remote player's PUSARAN hitting the local player.
-export function applyVortex(fromD: number) {
+export function applyVortex(fromD: number, fromTeam?: number) {
   if (state !== "race" || player.finished || Math.abs(player.d - fromD) > 100)
+    return;
+  if (isTeamMode() && typeof fromTeam === "number" && fromTeam === player.team)
     return;
   if (player.shield > 0) {
     cue("block");
@@ -584,8 +736,10 @@ export function applyVortex(fromD: number) {
 
 // A remote player's ROKET: hits local player only if they are the
 // nearest racer ahead of the sender.
-export function applyRocket(fromD: number) {
-  if (state !== "race" || player.finished) return;
+export function applyRocket(fromD: number, fromTeam?: number) {
+  if (state !== "race" || player.finished || gameMode === "boss") return;
+  if (isTeamMode() && typeof fromTeam === "number" && fromTeam === player.team)
+    return;
   const gap = player.d - fromD;
   if (gap <= 2 || gap >= 130) return;
   const nearer = racers.some(
@@ -616,6 +770,30 @@ export function step() {
   notice.left = Math.max(0, notice.left - h);
   for (const a of racers) if (!a.finished && !remoteSlots.has(a.i)) advance(a);
   separate();
+  if (gameMode === "boss" && boss.active) {
+    const leadD = Math.max(...racers.map((r) => r.d));
+    stepBoss(h, player, leadD, (ev) => {
+      if (ev === "roar") cue("bossRoar");
+      else if (ev === "block") {
+        player.shieldDeflect = 1;
+        cue("block");
+        announce("TERTANGKIS!", 0.85, 3);
+      } else if (ev === "fire") {
+        player.hitFlash = 1;
+        cue("hit");
+        announce("TERBAKAR API NAGA!", 1.0, 3);
+      } else if (ev === "tail") {
+        player.hitFlash = 1;
+        cue("hit");
+        announce("TERHANTAM EKOR NAGA!", 1.0, 3);
+      }
+    });
+    if (boss.defeated && boss.defeatTimer <= 0 && !player.finished) {
+      player.finished = timer;
+      if (!lapTimes.length) lapTimes.push(timer);
+      cue("bossDefeat");
+    }
+  }
   if (player.finished) {
     timer = player.finished;
     state = "finish";
@@ -627,6 +805,6 @@ export function step() {
         localStorage.setItem(recordKey(), String(record));
       } catch {}
     }
-    cue("finish");
+    if (gameMode !== "boss" || !boss.defeated) cue("finish");
   }
 }

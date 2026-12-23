@@ -3,28 +3,61 @@ import { course } from "./courses";
 
 // Paint each blossom cluster once, then instance it on the outer twigs.
 // Small highlights stay stable in motion because the textures have mipmaps.
-export function flowers(kind: number) {
+export function flowers(kind: number, overrideCourse?: number) {
+  const mapCourse = overrideCourse ?? course;
   const cv = document.createElement("canvas");
   cv.width = cv.height = 384;
   const c = cv.getContext("2d")!;
   let seed = kind + 347;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const palette =
-    kind === 2
-      ? [
-          "#102d44",
-          "#144559",
-          "#196266",
-          "#287e74",
-          "#45a283",
-          "#8bc585",
-          "#d0df8a",
-        ]
-      : course === 2 && kind === 0
-        ? ["#2a0a4a","#5e1490","#a020c8","#ff2fd6","#ff7ae0","#00e5ff","#d8fbff"]
-        : course === 3 && kind === 0
+    mapCourse === 2
+      ? kind === 2
+        ? [
+            "#060d24",
+            "#0a183b",
+            "#102857",
+            "#163d75",
+            "#1c5d99",
+            "#00c4e8",
+            "#6ef3ff",
+          ]
+        : kind === 1
+          ? [
+              "#100829",
+              "#22104a",
+              "#3a1873",
+              "#5c22a6",
+              "#8d2cd4",
+              "#00d4f5",
+              "#7bf5ff",
+            ]
+          : [
+              "#170629",
+              "#320b54",
+              "#5c1282",
+              "#941bb0",
+              "#cc24bd",
+              "#ff2fd6",
+              "#ff80eb",
+            ]
+      : kind === 2
+        ? [
+            "#102d44",
+            "#144559",
+            "#196266",
+            "#287e74",
+            "#45a283",
+            "#8bc585",
+            "#d0df8a",
+          ]
+        : mapCourse === 3 && kind === 0
           ? ["#33506e","#5e86a8","#8fc7e8","#bfe6ff","#eaf6ff","#ffffff","#fff3da"]
-          : course && kind === 0
+          : mapCourse === 4 && kind === 0
+            ? ["#0f1d3d","#1a3363","#2c518c","#5c88bd","#a8c9eb","#e3f1ff","#fff3d4"]
+            : mapCourse === 4 && kind === 1
+              ? ["#18254d","#2b3f75","#526ca8","#8faae0","#c9ddf7","#eef6ff","#ffda85"]
+              : mapCourse && kind === 0
             ? [
                 "#771832",
                 "#ae262c",
@@ -113,7 +146,7 @@ export function flowers(kind: number) {
 
 export function gardens(scene: T.Scene) {
   const points: T.Vector3[][] = [[], [], []];
-  const palettes = [0, 1, 2].map(flowers);
+  const palettes = [0, 1, 2].map((k) => flowers(k));
   const materials = palettes.map(
     (map) =>
       new T.MeshBasicMaterial({ map, alphaTest: 0.49, side: T.DoubleSide }),
@@ -201,5 +234,19 @@ export function shadowMap() {
   c.filter = "blur(18px)";
   c.globalAlpha = 0.6;
   ellipse(256, 161, 96, 92);
+  return new T.CanvasTexture(cv);
+}
+
+// Oval ground shadow for non-crane vehicles (Dino, Ayam, Mobil, Unicorn, Roket, dll).
+export function roundShadowMap() {
+  const cv = document.createElement("canvas");
+  cv.width = 256;
+  cv.height = 256;
+  const c = cv.getContext("2d")!;
+  c.fillStyle = "#fff";
+  c.filter = "blur(16px)";
+  c.beginPath();
+  c.ellipse(128, 128, 74, 92, 0, 0, Math.PI * 2);
+  c.fill();
   return new T.CanvasTexture(cv);
 }

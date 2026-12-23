@@ -55,64 +55,84 @@ const neon: Row[] = [
   [790, "palu", [0], [-1.8], [1.8]],
   [880, "daruma", [-3.9, 3.9], [1.7], [-2.2, 3.9]],
   [1040, "tong", [3.4], [-3.4], [1.2]],
-  [1240, "barrier", [-4.3], [0], [4.3]],
+  [1240, "laser", [-3.9, 3.9], [0], [-3.9, 3.9]],
   [1330, "api", [-2.6], [2.6], [0]],
   [1420, "angin", [-1], [1], [0]],
-  [1520, "torii", [-3.9, 3.9], [-3.9, 3.9], [-3.9, 3.9]],
+  [1520, "barrier", [3.9], [-3.9], [0]],
 ];
 const snow: Row[] = [
   [260, "tong", [2.4], [-2.4], [0.6]],
   [480, "torii", [-3.9, 3.9], [-3.9, 3.9], [-3.9, 3.9]],
-  [660, "angin", [0], [-1.4], [1.4]],
+  [660, "licin", [-1.6], [1.6], [0]],
   [900, "daruma", [-3.6, 3.6], [1.8], [-1.8]],
   [1140, "taiko", [1.2], [-1.2], [-3.8, 3.8]],
-  [1380, "tong", [-3.2], [3.2], [-0.8]],
+  [1380, "api", [-2.4], [2.4], [0]],
   [1620, "barrier", [4.15], [0], [-4.15]],
   [1900, "angin", [1], [-1], [0]],
   [2030, "licin", [0], [2.2], [-2.2]],
-  [2160, "torii", [-3.9, 3.9], [-3.9, 3.9], [-3.9, 3.9]],
+  [2160, "laser", [-3.9, 3.9], [0], [-3.9, 3.9]],
   [2330, "palu", [0], [1.5], [-1.5]],
 ];
-const layouts = [sakura, senja, neon, snow].map((rows) =>
+const fuji: Row[] = [
+  [120, "torii", [-3.9, 3.9], [-3.9, 3.9], [-3.9, 3.9]],
+  [230, "daruma", [-3.6, 3.6], [-1.7], [1.7]],
+  [365, "api", [-2.2], [2.2], [0]],
+  [680, "licin", [-1.5], [1.5], [0]],
+  [845, "taiko", [0], [-3.6, 3.6], [1.2]],
+  [1045, "tong", [2.4], [-2.4], [0.5]],
+  [1190, "palu", [0], [-1.6], [1.6]],
+  [1330, "angin", [1.1], [-1.1], [0]],
+  [1495, "torii", [-3.9, 3.9], [-3.9, 3.9], [-3.9, 3.9]],
+  [1585, "laser", [-3.9, 3.9], [0], [-3.9, 3.9]],
+  [1815, "barrier", [4.0], [-4.0], [0]],
+];
+const layouts = [sakura, senja, neon, snow, fuji].map((rows) =>
   [0, 1, 2].map((lap) =>
     rows.map(([s, kind, ...sets], i): Obstacle => {
       const lanes = sets[lap],
         pair = lanes.length === 2;
+      const staticKind =
+        kind === "barrier" ||
+        kind === "torii" ||
+        kind === "licin" ||
+        (kind === "laser" && (pair || lap === 0));
       return {
         s,
         kind,
         lanes,
-        hit: kind === "barrier" ? 2.7 : kind === "taiko" ? 1.8 : kind === "torii" ? 1.45 : kind === "angin" ? 2.2 : kind === "palu" ? 2.05 : kind === "api" ? 1.85 : kind === "laser" ? 1.7 : kind === "licin" ? 2.5 : 1.75,
-        amplitude:
-          kind === "barrier" || kind === "torii" || kind === "laser" || kind === "licin"
-            ? 0
-            : pair
-              ? 0.46 + lap * 0.12
-              : (kind === "taiko"
-                  ? 2.3
-                  : kind === "angin"
-                    ? 2.6
-                    : kind === "palu"
-                      ? 3.4
-                      : kind === "api"
-                        ? 2.9
+        hit: kind === "barrier" ? 2.7 : kind === "taiko" ? 1.8 : kind === "torii" ? 1.45 : kind === "angin" ? 2.2 : kind === "palu" ? 2.15 : kind === "api" ? 1.9 : kind === "laser" ? 1.85 : kind === "licin" ? 2.5 : 1.75,
+        amplitude: staticKind
+          ? 0
+          : pair
+            ? 0.46 + lap * 0.12
+            : (kind === "taiko"
+                ? 2.3
+                : kind === "angin"
+                  ? 2.6
+                  : kind === "palu"
+                    ? 3.4
+                    : kind === "api"
+                      ? 3.0
+                      : kind === "laser"
+                        ? 1.6
                         : kind === "tong"
                           ? 1.7
                           : 1.3) +
-                lap * 0.3,
-        rate:
-          kind === "barrier" || kind === "torii" || kind === "laser" || kind === "licin"
-            ? 0
-            : (kind === "taiko"
-                ? 1.27
-                : kind === "angin"
-                  ? 2.1
-                  : kind === "palu"
-                    ? 2.35
-                    : kind === "api"
-                      ? 2.95
+              lap * 0.3,
+        rate: staticKind
+          ? 0
+          : (kind === "taiko"
+              ? 1.27
+              : kind === "angin"
+                ? 2.1
+                : kind === "palu"
+                  ? 2.4
+                  : kind === "api"
+                    ? 3.0
+                    : kind === "laser"
+                      ? 1.65
                       : 1.72) +
-              lap * 0.11,
+            lap * 0.11,
         phase: i * 1.78 + lap * 2.35,
       };
     }),
@@ -167,44 +187,45 @@ export function resolveHazard(
         return "block";
       }
       if (h.kind === "licin") {
-        // Lantai licin: meluncur menyamping + slip, jangan lawan kasar.
-        a.dx = (dx >= 0 ? 1 : -1) * (5.5 + 4.5 * (1 - dist / h.hit));
-        a.slip = Math.max(a.slip, 1.9);
-        a.v *= 1.02;
-        a.impact = Math.max(a.impact, 0.35);
+        // Lantai es licin: tergelincir keras menyamping + batal drift + agak lambat (BUKAN slipstream boost!).
+        a.dx = (dx >= 0 ? 1 : -1) * (8.5 + 4.5 * (1 - dist / h.hit));
+        a.drift = a.driftTurn = a.slip = 0;
+        a.slow = Math.max(a.slow, 0.9);
+        a.v *= 0.86;
+        a.impact = Math.max(a.impact, 0.5);
         a.immune = Math.max(a.immune, 1.0);
-        return "wind";
+        return "ice";
       }
       if (h.kind === "angin") {
-        // Gust shoves sideways, barely slows: steer against it.
-        a.dx = (dx >= 0 ? -1 : 1) * (8 + 4.5 * (1 - dist / h.hit));
-        a.v *= 0.9;
-        a.impact = Math.max(a.impact, 0.45);
+        // Angin kencang mendorong menyamping & menggoyangkan laju.
+        a.dx = (dx >= 0 ? -1 : 1) * (9 + 4.5 * (1 - dist / h.hit));
+        a.v *= 0.88;
+        a.impact = Math.max(a.impact, 0.5);
         a.immune = Math.max(a.immune, 1.1);
         a.contactDelay = 0.58;
         return "wind";
       }
       if (h.kind === "api") {
-        // Bola api: kena = turbo hangus, kecepatan anjlok.
-        a.v *= 0.52;
-        a.turbo = a.drift = a.driftTurn = 0;
+        // Bola api: turbo hangus, kecepatan anjlok, melambat sementara.
+        a.v *= 0.5;
+        a.turbo = a.drift = a.driftTurn = a.slip = 0;
         a.slow = Math.max(a.slow, 2.0);
         a.contactDelay = 0.58;
         a.impact = 1;
         a.immune = Math.max(a.immune, 1.5);
-        a.dx = (Math.sign(dx) || 1) * 3.6;
-        return "hit";
+        a.dx = (Math.sign(dx) || 1) * 4.4;
+        return "fire";
       }
       if (h.kind === "palu" || h.kind === "laser") {
-        // Palu ayun & laser: hantaman paling sakit, terpental jauh.
-        a.v *= h.kind === "palu" ? 0.5 : 0.58;
-        a.turbo = a.drift = a.driftTurn = 0;
-        a.slip = Math.max(a.slip, 0.9);
+        // Palu ayun & laser: hantaman paling berbahaya, terpental keras & melambat.
+        a.v *= h.kind === "palu" ? 0.48 : 0.55;
+        a.turbo = a.drift = a.driftTurn = a.slip = 0;
+        a.slow = Math.max(a.slow, h.kind === "palu" ? 1.4 : 1.5);
         a.contactDelay = 0.7;
         a.impact = 1;
         a.immune = Math.max(a.immune, 1.6);
-        a.dx = (Math.sign(dx) || 1) * 6.2;
-        return "hit";
+        a.dx = (Math.sign(dx) || 1) * (h.kind === "palu" ? 7.2 : 5.8);
+        return h.kind === "palu" ? "hammer" : "laser";
       }
       const weight = 1 - (dist / h.hit) ** 2;
       // A glancing hit clips speed. A direct hit breaks the boost, but control
